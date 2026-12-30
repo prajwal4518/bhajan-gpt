@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -13,6 +14,65 @@ from typing import Any, Literal, get_args
 
 Language = Literal["marathi", "hindi", "mixed", "unknown"]
 _VALID_LANGUAGES: frozenset[str] = frozenset(get_args(Language))
+_DEVANAGARI_WORD_RE = re.compile(r"[\u0900-\u097F]+")
+_MARATHI_MARKERS: frozenset[str] = frozenset(
+    {
+        "म्हणे",
+        "आहे",
+        "आहेत",
+        "नाही",
+        "नाहीं",
+        "माझा",
+        "माझी",
+        "तुझा",
+        "तुझी",
+        "आम्ही",
+        "तुम्ही",
+        "होय",
+        "होसी",
+        "पाहे",
+        "पाहें",
+        "करू",
+        "जयाची",
+        "त्यांचे",
+        "त्यांत",
+        "त्यांतचि",
+        "हेच",
+        "सगळे",
+        "गावचे",
+        "होती",
+        "लागले",
+    }
+)
+_HINDI_MARKERS: frozenset[str] = frozenset(
+    {
+        "कहे",
+        "कहें",
+        "है",
+        "हैं",
+        "नहीं",
+        "और",
+        "क्या",
+        "क्यों",
+        "कोई",
+        "मेरा",
+        "तेरा",
+        "वही",
+        "यही",
+        "करो",
+        "चलो",
+        "अपना",
+        "तुम्हारा",
+        "हमारा",
+        "जिसने",
+        "गया",
+        "रहा",
+        "रही",
+        "था",
+        "थी",
+        "थे",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -57,6 +117,28 @@ def _normalize_language(raw: Any) -> Language:
         if candidate in _VALID_LANGUAGES:
             return candidate  # type: ignore[return-value]
     return "unknown"
+
+
+def detect_language(text: str) -> Language:
+    """Heuristically classify Devanagari text as marathi, hindi, mixed, or unknown."""
+    normalized = unicodedata.normalize("NFC", text)
+    words = _DEVANAGARI_WORD_RE.findall(normalized)
+
+    marathi_score = sum(1 for word in words if word in _MARATHI_MARKERS)
+    marathi_score += 2 * normalized.count("\u0933")  # Marathi-distinct letter ळ
+    hindi_score = sum(1 for word in words if word in _HINDI_MARKERS)
+
+    if marathi_score == 0 and hindi_score == 0:
+        return "unknown"
+    if marathi_score > 0 and hindi_score == 0:
+        return "marathi"
+    if hindi_score > 0 and marathi_score == 0:
+        return "hindi"
+    if marathi_score >= 2 * hindi_score:
+        return "marathi"
+    if hindi_score >= 2 * marathi_score:
+        return "hindi"
+    return "mixed"
 
 
 def normalize_bhajan(raw: Mapping[str, Any]) -> Bhajan:

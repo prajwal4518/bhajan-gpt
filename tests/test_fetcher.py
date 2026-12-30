@@ -259,11 +259,11 @@ def test_parse_bhajan_html_handles_marked_chorus_with_unmarked_stanzas_and_h1_fa
 def test_parse_bhajan_html_handles_bhajan_without_chorus_marker() -> None:
     """Pages without a Chorus marker keep chorus=None and preserve plain Stanzas."""
     html = """
-    <html><body>
+    <html lang="en"><body>
       <h2 class="bhajan-title">ग्राम प्रार्थना</h2>
       <div class="bhajan-text">
-        <p>पहला कडवा एकतेचा ।</p>
-        <p>दुसरा कडवा सेवेचा ॥</p>
+        <p>सगळे मिळून गाऊ आहे नाही ।</p>
+        <p>तुकड्यादास म्हणे सेवा ॥</p>
       </div>
     </body></html>
     """
@@ -275,8 +275,8 @@ def test_parse_bhajan_html_handles_bhajan_without_chorus_marker() -> None:
     )
 
     assert bhajan.chorus is None
-    assert bhajan.stanzas == ("पहला कडवा एकतेचा ।", "दुसरा कडवा सेवेचा ॥")
-    assert bhajan.language == "unknown"
+    assert bhajan.stanzas == ("सगळे मिळून गाऊ आहे नाही ।", "तुकड्यादास म्हणे सेवा ॥")
+    assert bhajan.language == "marathi"
 
 
 def test_fetched_raw_snapshots_flow_into_normalized_corpus_and_stats(tmp_path: Path) -> None:

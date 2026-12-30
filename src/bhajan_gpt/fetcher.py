@@ -20,6 +20,7 @@ from bhajan_gpt.corpus import (
     Bhajan,
     CorpusStats,
     Language,
+    detect_language,
     normalize_bhajan,
     save_bhajans,
     summarize_corpus,
@@ -428,8 +429,15 @@ def parse_bhajan_html(
     extractor.feed(html)
     extractor.close()
 
-    resolved_lang: Language = language if language != "unknown" else extractor.detected_language
     chorus, stanzas = _group_chorus_and_stanzas(extractor.lines)
+    if language != "unknown":
+        resolved_lang: Language = language
+    elif extractor.detected_language != "unknown":
+        resolved_lang = extractor.detected_language
+    else:
+        combined = " ".join([extractor.title, chorus or "", *stanzas])
+        resolved_lang = detect_language(combined)
+
     return normalize_bhajan(
         {
             "id": bhajan_id,

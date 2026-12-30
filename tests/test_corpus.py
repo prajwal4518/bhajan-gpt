@@ -8,6 +8,7 @@ from bhajan_gpt.corpus import (
     Bhajan,
     CorpusStats,
     DatasetSplit,
+    detect_language,
     load_bhajans,
     normalize_bhajan,
     split_corpus,
@@ -177,3 +178,11 @@ def test_split_corpus_rejects_duplicate_ids_and_is_order_independent() -> None:
 
     with pytest.raises(ValueError):
         split_corpus([bhajans[0], bhajans[0], bhajans[1]], val_ratio=0.34, seed=42)
+
+
+def test_detect_language_classifies_marathi_hindi_mixed_and_unknown() -> None:
+    """Devanagari marker heuristic distinguishes marathi, hindi, mixed, and unknown."""
+    assert detect_language("तुकड्यादास म्हणे सगळे भेदभाव नाही आहे") == "marathi"
+    assert detect_language("तुकड्यादास कहे सत्य मार्ग है और प्रेम नहीं") == "hindi"
+    assert detect_language("तुकड्यादास म्हणे सगळे आहे और प्रेम है नहीं") == "mixed"
+    assert detect_language("ॐ शांति") == "unknown"
