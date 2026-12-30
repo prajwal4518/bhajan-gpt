@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 02: Devanagari Character Tokenizer &amp; Bigram Baseline</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 02 (Issue #4)</div>
+      <h1>Text → Numbers → Predictions: Char Tokenizer &amp; Bigram</h1>
+      <p class="subtitle">Before adding attention or transformers, build the smallest real PyTorch language model end-to-end and verify loss drops on Devanagari <strong>Bhajans</strong>.</p>
+      <div class="meta-bar">
+        <span>~5 min read + recall check</span>
+        <span>Prev: <a href="./0001-devanagari-unicode-and-bhajan-structure.html">Lesson 01</a></span>
+        <span>Reference: <a href="../reference/tokenizer-and-bigram-cheatsheet.html">Tokenizer &amp; Bigram Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Concrete Input → Output Data Flow</h2>
+      <p>
+        Think of a language model like a stateless routing service: it never reads raw Devanagari strings. First, a <strong>Tokenizer</strong> encodes text into compact integer IDs (like enum IDs in a binary protocol). Then the model takes a batch of IDs of shape <code>(B, T)</code> and outputs a table of raw next-token scores—called <strong>logits</strong>—of shape <code>(B, T, V)</code>, where <code>V</code> is the vocabulary size.
+      </p>
+
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Step 1</div>
+          <div class="step-title">Char Tokenizer</div>
+          <p>Maps each NFC Devanagari code point (and reserved special token) to an integer ID <code>0 .. V-1</code>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 2</div>
+          <div class="step-title">Shifted Pairs (x, y)</div>
+          <p>Input <code>x</code> and target <code>y</code> shifted by 1 token: every position predicts the very next token.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 3</div>
+          <div class="step-title">Bigram Table (V × V)</div>
+          <p><a href="https://pytorch.org/docs/stable/generated/torch.nn.Embedding.html"><code>nn.Embedding(V, V)</code></a> looks up row <code>x</code> to get <code>V</code> raw next-token logits.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 4</div>
+          <div class="step-title">Loss &amp; Sampling</div>
+          <p><a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.cross_entropy.html"><code>F.cross_entropy</code></a> scores predictions; <a href="https://pytorch.org/docs/stable/generated/torch.multinomial.html"><code>torch.multinomial</code></a> samples the next ID.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Interactive: Trace <code>"भजन ।"</code> Through Every Stage</h2>
+      <p>
+        Click through the four stages below using a tiny 6-token vocabulary (<code>V = 6</code>) to see exact IDs, logits, softmax probabilities, and cross-entropy loss in action.
+      </p>
+
+      <div class="widget" id="bigram-stepper">
+        <div class="widget-controls">
+          <button class="btn active" data-step="0">1. Encode Text → IDs</button>
+          <button class="btn" data-step="1">2. Build (x, y) Pairs</button>
+          <button class="btn" data-step="2">3. Lookup Logits Row</button>
+          <button class="btn" data-step="3">4. Loss: Untrained vs Trained</button>
+          <button class="btn" data-step="4">5. Sample Next Token</button>
+        </div>
+        <div id="bigram-stage"></div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Your Built-in Smoke Test: <code>ln(V)</code></div>
+        At step 0 before training, every next token looks roughly equally likely (probability <code>1 / V</code>), so cross-entropy loss <code>-ln(1/V) = ln(V)</code>. For <code>V = 65</code>, expect initial loss near <strong>4.17</strong>. If your training loop drops loss well below <code>ln(V)</code> on the 3-<strong>Bhajan</strong> <strong>Test Fixture</strong>, your <strong>Tokenizer</strong>, shifted targets, loss, and optimizer are wired correctly!
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Why Build a Bigram Before Attention?</h2>
+      <div class="compare-grid">
+        <div class="card">
+          <span class="badge ok">What Bigram Gives Us Today</span>
+          <h3>Full End-to-End Contract</h3>
+          <p>Proves our shared <strong>Tokenizer</strong> protocol and <code>(B, T) → (B, T, V)</code> model contract on local CPU in seconds. Every later GPT block swaps in cleanly behind this exact interface.</p>
+        </div>
+        <div class="card">
+          <span class="badge bad">Its Built-in Ceiling</span>
+          <h3>1-Token Memory Only</h3>
+          <p>A Bigram only looks at the <em>immediately preceding</em> token to predict the next one. It cannot remember a <strong>Bhajan</strong>'s <strong>Chorus</strong> or rhyme from 20 tokens back — that is why Module 5 introduces causal self-attention.</p>
+        </div>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-02">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback below each question.</p>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Uniform guesses give probability 1/V to the true next token, so cross-entropy loss is -ln(1/V) = ln(V). For V = 65, ln(65) ≈ 4.17.">
+        <p class="quiz-prompt">1. Before training starts, a Bigram model with vocabulary size <code>V = 65</code> guesses roughly uniformly (<code>1/65</code> per token). What initial cross-entropy loss should you expect?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Zero because no tokens were mispredicted yet.</button>
+          <button class="quiz-opt">Sixty-five because loss equals the vocab size.</button>
+          <button class="quiz-opt">About 4.17 because loss equals natural log 65.</button>
+          <button class="quiz-opt">One because softmax probabilities sum to one.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="nn.Embedding(V, V) stores V rows of length V: looking up token ID i fetches raw unnormalized scores (logits) for every possible next token.">
+        <p class="quiz-prompt">2. In a Bigram model implemented with <code>nn.Embedding(V, V)</code>, what does row <code>i</code> of the table represent?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Unnormalized next-token scores given current ID is i.</button>
+          <button class="quiz-opt">Total character counts observed across all past lines.</button>
+          <button class="quiz-opt">Attention weights connecting earlier tokens to ID i.</button>
+          <button class="quiz-opt">Fixed Unicode code points mapped from input symbol i.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="1" data-explanation="A Bigram lookup uses only the single current token x[t] with zero context window across earlier tokens — self-attention in Issue #6 fixes this.">
+        <p class="quiz-prompt">3. Why can a Bigram baseline NOT remember a <strong>Bhajan</strong>'s <strong>Chorus</strong> from 20 tokens ago?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Character tokenizers drop all tokens after ten steps.</button>
+          <button class="quiz-opt">Each prediction inspects only the single prior token.</button>
+          <button class="quiz-opt">Cross-entropy loss ignores every repeated Chorus line.</button>
+          <button class="quiz-opt">PyTorch embeddings reset weights after each new word.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-score"></div>
+    </section>
+
+    <footer class="lesson-footer">
+      <p>
+        <strong>Recommended primary sources:</strong>
+        <a href="https://pytorch.org/docs/stable/generated/torch.nn.Embedding.html"><code>torch.nn.Embedding</code></a>,
+        <a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.cross_entropy.html"><code>F.cross_entropy</code></a>, and
+        <a href="https://pytorch.org/docs/stable/generated/torch.multinomial.html"><code>torch.multinomial</code></a>, plus the
+        <a href="../reference/tokenizer-and-bigram-cheatsheet.html">Tokenizer &amp; Bigram Cheat Sheet</a>.
+      </p>
+      <p>
+        <strong>Questions or anything fuzzy?</strong> Ask your teacher agent (or run <code>/wait-what</code> on logits, softmax, or cross-entropy) before we confirm the Issue #4 seam and start <code>/tdd</code>!
+      </p>
+    </footer>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const stage = document.getElementById('bigram-stage');
+      const btns = document.querySelectorAll('#bigram-stepper [data-step]');
+      const vocab = ['<|endoftext|>', ' ', 'ज', 'न', 'भ', '।'];
+      const ids = [4, 2, 3, 1, 5];
+
+      function displayTok(tok) {
+        if (tok === ' ') return '␠';
+        return tok.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+
+      const views = [
+        function () {
+          return '<p style="margin-top:0;"><strong>Vocab (V = 6):</strong> ' +
+            vocab.map(function (t, i) { return '<code>' + i + ':' + displayTok(t) + '</code>'; }).join(' ') +
+            '</p><div class="pill-row">' +
+            ids.map(function (id) {
+              return '<span class="cp-pill ok"><span class="ch">' + displayTok(vocab[id]) + '</span><span class="hex">ID ' + id + '</span></span>';
+            }).join('') +
+            '</div><p style="margin:0;font-family:var(--sans);font-size:0.88rem;color:var(--muted);"><code>encode("भजन ।") → [4, 2, 3, 1, 5]</code> · <code>decode([4, 2, 3, 1, 5]) → "भजन ।"</code></p>';
+        },
+        function () {
+          const rows = [];
+          for (let i = 0; i < ids.length - 1; i++) {
+            const x = ids[i], y = ids[i + 1];
+            rows.push('<tr><td>t = ' + i + '</td><td><code>' + x + '</code> (' + displayTok(vocab[x]) + ')</td><td><code>' + y + '</code> (' + displayTok(vocab[y]) + ')</td></tr>');
+          }
+          return '<p style="margin-top:0;">One sequence of length 5 creates <strong>4 next-token training pairs</strong>:</p>' +
+            '<table><thead><tr><th>Position</th><th>Input x[t]</th><th>Target y[t]</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>';
+        },
+        function () {
+          const logits = [-0.4, -0.8, 2.3, -0.5, -1.1, -0.7];
+          const exps = logits.map(Math.exp);
+          const sum = exps.reduce(function (a, b) { return a + b; }, 0);
+          const probs = exps.map(function (e) { return e / sum; });
+          return '<p style="margin-top:0;">At <code>t = 0</code>, input is <code>4 ("भ")</code>, true target is <code>2 ("ज")</code>. Look up <strong>Row 4</strong> of <code>nn.Embedding(6, 6)</code>:</p>' +
+            '<div class="pill-row">' +
+            vocab.map(function (tok, i) {
+              const cls = i === 2 ? 'cp-pill ok' : 'cp-pill';
+              return '<span class="' + cls + '"><span class="ch">' + displayTok(tok) + '</span><span class="hex">logit ' + logits[i].toFixed(1) + '</span><span class="hex">p=' + (probs[i] * 100).toFixed(0) + '%</span></span>';
+            }).join('') +
+            '</div><p style="margin:0;font-family:var(--sans);font-size:0.88rem;color:var(--muted);"><code>softmax(logits)</code> turns arbitrary real numbers into probabilities summing to 100%.</p>';
+        },
+        function () {
+          return '<div class="compare-grid">' +
+            '<div class="card"><span class="badge bad">Step 0 · Untrained</span>' +
+              '<h3>p(true "ज") ≈ 1/6 = 16.7%</h3>' +
+              '<p><code>loss = -ln(1/6) = 1.79</code> (perplexity = <code>6.0</code> — guessing blindly across all 6 tokens).</p></div>' +
+            '<div class="card"><span class="badge ok">After Training</span>' +
+              '<h3>p(true "ज") ≈ 80%</h3>' +
+              '<p><code>loss = -ln(0.796) = 0.23</code> (perplexity = <code>1.26</code> — confident that <code>ज</code> follows <code>भ</code>!).</p></div>' +
+          '</div>';
+        },
+        function () {
+          return '<p style="margin-top:0;"><strong>Autoregressive loop (<code>torch.multinomial</code>):</strong> sample 1 token ID from the last-step probabilities, append it, and feed the new last token back in:</p>' +
+            '<table><thead><tr><th>Step</th><th>Current Sequence</th><th>Sampled Next ID</th><th>Decoded Text</th></tr></thead><tbody>' +
+            '<tr><td>Start</td><td><code>[4]</code></td><td>—</td><td><code>भ</code></td></tr>' +
+            '<tr><td>Sample 1</td><td><code>[4]</code> → row 4 (80% <code>ज</code>)</td><td><code>2</code></td><td><code>भज</code></td></tr>' +
+            '<tr><td>Sample 2</td><td><code>[4, 2]</code> → row 2 (75% <code>न</code>)</td><td><code>3</code></td><td><code>भजन</code></td></tr>' +
+            '<tr><td>Sample 3</td><td><code>[4, 2, 3]</code> → row 3</td><td><code>1</code></td><td><code>भजन␠</code></td></tr>' +
+            '</tbody></table>';
+        }
+      ];
+
+      function show(idx) {
+        stage.innerHTML = views[idx]();
+        btns.forEach(function (b, i) { b.classList.toggle('active', i === idx); });
+      }
+
+      btns.forEach(function (b) {
+        b.addEventListener('click', function () { show(Number(b.dataset.step)); });
+      });
+      show(0);
+    })();
+  </script>
+</body>
+</html>

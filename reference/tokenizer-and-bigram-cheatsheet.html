@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Character Tokenizer &amp; Bigram Baseline</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Reference Sheet</div>
+      <h1>Tokenizer Contract &amp; Bigram Language Model</h1>
+      <p class="subtitle">Quick printable reference for Issue #4 and the shared token-in / logits-out contract reused by every later GPT model.</p>
+      <div class="meta-bar">
+        <span>Back to <a href="../lessons/0002-char-tokenizer-and-bigram-baseline.html">Lesson 02</a></span>
+        <span>Prev: <a href="./devanagari-unicode-cheatsheet.html">Devanagari Unicode Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <h2>1. Shared Tokenizer Protocol (ADR-0003)</h2>
+    <table>
+      <thead>
+        <tr><th>Member</th><th>Signature / Shape</th><th>Guarantee</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>vocab_size</code></td><td><code>int</code></td><td>Total count of regular + reserved special tokens (<code>0 .. vocab_size - 1</code>).</td></tr>
+        <tr><td><code>special_tokens</code></td><td><code>dict[str, int]</code></td><td>Reserved atomic tokens (e.g. end-of-<strong>Bhajan</strong>, <strong>SFT</strong> turn markers).</td></tr>
+        <tr><td><code>encode(text)</code></td><td><code>str → list[int]</code></td><td>Converts NFC-normalized text to integer token IDs.</td></tr>
+        <tr><td><code>decode(ids)</code></td><td><code>Sequence[int] → str</code></td><td>Losslessly reconstructs NFC text: <code>decode(encode(s)) == NFC(s)</code>.</td></tr>
+        <tr><td><code>save / load</code></td><td><code>Path → Tokenizer</code></td><td>Deterministic JSON persistence across local CPU and Colab GPU.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>2. Bigram Language Model Math &amp; Tensor Shapes</h2>
+    <table>
+      <thead>
+        <tr><th>Stage</th><th>PyTorch Op</th><th>Tensor Shape</th><th>Meaning</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Input &amp; Target</td>
+          <td>Shift sequence by 1</td>
+          <td><code>x: (B, T)</code>, <code>y: (B, T)</code></td>
+          <td>At position <code>t</code>, predict <code>y[b, t] = seq[t + 1]</code> from <code>x[b, t]</code>.</td>
+        </tr>
+        <tr>
+          <td>Bigram Logits</td>
+          <td><a href="https://pytorch.org/docs/stable/generated/torch.nn.Embedding.html"><code>nn.Embedding(V, V)</code></a></td>
+          <td><code>logits: (B, T, V)</code></td>
+          <td>Row <code>i</code> holds raw unnormalized next-token scores for token ID <code>i</code>.</td>
+        </tr>
+        <tr>
+          <td>Cross-Entropy Loss</td>
+          <td><a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.cross_entropy.html"><code>F.cross_entropy</code></a></td>
+          <td><code>(B*T, V)</code> vs <code>(B*T,)</code> → scalar</td>
+          <td>Applies <code>log_softmax</code> + NLL. Random untrained baseline ≈ <code>ln(V)</code>.</td>
+        </tr>
+        <tr>
+          <td>Autoregressive Sample</td>
+          <td><code>softmax</code> + <a href="https://pytorch.org/docs/stable/generated/torch.multinomial.html"><code>torch.multinomial</code></a></td>
+          <td><code>(B, V) → (B, 1)</code></td>
+          <td>Take last-step logits <code>logits[:, -1, :]</code>, convert to probabilities, sample 1 ID, append.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Sanity-Check Loss Benchmarks</h2>
+    <ul>
+      <li><strong>Untrained baseline:</strong> <code>loss ≈ ln(V)</code> (e.g. <code>V = 65 → 4.17</code>; <code>V = 100 → 4.61</code>). If initial loss is wildly off, check logits/targets alignment!</li>
+      <li><strong>Perplexity:</strong> <code>exp(loss)</code> = effective number of equally likely next tokens the model is choosing between.</li>
+    </ul>
+  </main>
+</body>
+</html>

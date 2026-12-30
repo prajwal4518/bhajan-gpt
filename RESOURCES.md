@@ -8,6 +8,12 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Official Unicode Consortium specification defining canonical vs. compatibility equivalence, `NFC`/`NFD`/`NFKC`/`NFKD`, combining classes, and the Composition Exclusion Table. Use for: why visually identical Devanagari strings differ in code points and why **NFC** is our canonical normalization standard.
 - [Python `unicodedata` Standard Library Documentation](https://docs.python.org/3/library/unicodedata.html)
   Official Python 3 reference for `unicodedata.normalize()`, `unicodedata.is_normalized()`, and Unicode character metadata. Use for: implementing and testing Devanagari normalization in the corpus pipeline.
+- [PyTorch `torch.nn.Embedding` Documentation](https://pytorch.org/docs/stable/generated/torch.nn.Embedding.html)
+  Official PyTorch reference for learnable integer-ID-to-vector lookup tables. Use for: Bigram token-to-logit tables (Issue #4) and GPT token/positional embeddings (Issue #6).
+- [PyTorch `torch.nn.functional.cross_entropy` Documentation](https://pytorch.org/docs/stable/generated/torch.nn.functional.cross_entropy.html)
+  Official PyTorch reference combining `log_softmax` and negative log-likelihood loss cleanly from raw logits. Use for: next-token language modeling loss and **SFT** `ignore_index` masking.
+- [PyTorch `torch.multinomial` Documentation](https://pytorch.org/docs/stable/generated/torch.multinomial.html)
+  Official PyTorch reference for sampling token indices from probability distributions. Use for: autoregressive next-token decoding in Bigram and GPT models.
 
 ## Gaps
 
