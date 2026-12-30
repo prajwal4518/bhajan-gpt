@@ -194,6 +194,111 @@ def fetch_snapshots(
     )
 
 
+class _IndexLinkExtractor(HTMLParser):
+    """Extract Bhajan detail paths and relative pagination links from an index page."""
+
+    def __init__(self, index_path: str) -> None:
+        super().__init__()
+        self._index_path = "/" + index_path.strip().lstrip("/")
+        self.bhajan_paths: list[str] = []
+        self.page_links: list[tuple[int, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "a":
+            return
+        href = (dict(attrs).get("href") or "").strip()
+        if not href:
+            return
+        parts = urllib.parse.urlsplit(href)
+        if parts.scheme or parts.netloc:
+            return
+
+        clean_path = parts.path.strip().strip("/")
+        bhajan_match = _BHAJAN_PATH_RE.match(clean_path)
+        if bhajan_match:
+            self.bhajan_paths.append(f"/bhajan/{bhajan_match.group(1)}")
+            return
+
+        if "/" + clean_path == self._index_path and parts.query:
+            params = urllib.parse.parse_qs(parts.query)
+            page_vals = params.get("page")
+            if page_vals and page_vals[0].isdigit():
+                page_num = int(page_vals[0])
+                self.page_links.append((page_num, f"{self._index_path}?page={page_num}"))
+
+
+def discover_bhajan_paths(
+    *,
+    base_url: str | None = None,
+    start_path: str = "/bhajan",
+    max_pages: int | None = None,
+    delay_seconds: float = 1.0,
+    user_agent: str = DEFAULT_USER_AGENT,
+    http_client: HttpClient | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[str]:
+    """Politely walk paginated index pages and return deduplicated /bhajan/<id> paths."""
+    if delay_seconds < 0:
+        raise ValueError(f"delay_seconds must be non-negative, got {delay_seconds}")
+    if max_pages is not None and max_pages < 1:
+        raise ValueError(f"max_pages must be >= 1, got {max_pages}")
+
+    resolved_base = resolve_base_url(base_url)
+    client = http_client or UrllibHttpClient(user_agent=user_agent)
+
+    robots = _load_robots(resolved_base, client)
+    effective_delay = delay_seconds
+    crawl_delay = robots.crawl_delay(user_agent)
+    if crawl_delay is not None:
+        effective_delay = max(delay_seconds, float(crawl_delay))
+
+    index_base = "/" + start_path.strip().lstrip("/")
+    current_path: str | None = index_base
+    current_page_num = 1
+    visited_pages: set[str] = set()
+    discovered: list[str] = []
+    seen_bhajans: set[str] = set()
+    pages_fetched = 0
+
+    while current_path is not None and current_path not in visited_pages:
+        if max_pages is not None and pages_fetched >= max_pages:
+            break
+
+        url = f"{resolved_base}{current_path}"
+        if not robots.can_fetch(user_agent, url):
+            break
+
+        if effective_delay > 0:
+            sleep(effective_delay)
+
+        visited_pages.add(current_path)
+        body = client.get(url)
+        if body is None:
+            break
+        pages_fetched += 1
+
+        extractor = _IndexLinkExtractor(index_base)
+        extractor.feed(body)
+        extractor.close()
+
+        for bhajan_path in extractor.bhajan_paths:
+            if bhajan_path not in seen_bhajans:
+                seen_bhajans.add(bhajan_path)
+                discovered.append(bhajan_path)
+
+        next_candidates = sorted(
+            (num, link)
+            for num, link in extractor.page_links
+            if num > current_page_num and link not in visited_pages
+        )
+        if next_candidates:
+            current_page_num, current_path = next_candidates[0]
+        else:
+            current_path = None
+
+    return discovered
+
+
 class _BhajanHtmlExtractor(HTMLParser):
     """Extract title, language hint, and ordered body lines from an HTML Raw Snapshot."""
 
@@ -357,12 +462,16 @@ def build_corpus_from_snapshots(
     matched.sort(key=lambda item: item[0])
 
     bhajans = [
-        parse_bhajan_html(
-            file_path.read_text(encoding="utf-8"),
-            bhajan_id=bhajan_id,
-            source_url=f"{resolved_base}/bhajan/{bhajan_id}",
-        )
+        bhajan
         for bhajan_id, file_path in matched
+        if (
+            bhajan := parse_bhajan_html(
+                file_path.read_text(encoding="utf-8"),
+                bhajan_id=bhajan_id,
+                source_url=f"{resolved_base}/bhajan/{bhajan_id}",
+            )
+        )
+        and (bhajan.title or bhajan.chorus is not None or bhajan.stanzas)
     ]
 
     save_bhajans(bhajans, output_path)
@@ -415,9 +524,30 @@ def main(
         default=None,
         help="Inclusive numeric Bhajan ID range to fetch as /bhajan/<id>.",
     )
+    parser.add_argument(
+        "--from-index",
+        action="store_true",
+        help="Discover real /bhajan/<id> paths by walking paginated /bhajan index pages.",
+    )
+    parser.add_argument(
+        "--max-pages",
+        type=int,
+        default=None,
+        help="Optional cap on number of index pages to walk with --from-index.",
+    )
     args = parser.parse_args(argv)
 
     paths: list[str] = list(args.paths or [])
+    if args.from_index:
+        discovered = discover_bhajan_paths(
+            base_url=args.base_url,
+            max_pages=args.max_pages,
+            delay_seconds=args.delay,
+            http_client=http_client,
+            sleep=sleep,
+        )
+        print(f"Index discovery complete: discovered={len(discovered)} Bhajan paths")
+        paths.extend(discovered)
     if args.id_range is not None:
         start, end = args.id_range
         paths.extend(f"/bhajan/{i}" for i in range(start, end + 1))

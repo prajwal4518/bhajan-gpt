@@ -8,6 +8,7 @@ from bhajan_gpt.corpus import Bhajan, CorpusStats, load_bhajans
 from bhajan_gpt.fetcher import (
     FetchReport,
     build_corpus_from_snapshots,
+    discover_bhajan_paths,
     fetch_snapshots,
     main,
     parse_bhajan_html,
@@ -361,3 +362,143 @@ def test_fetcher_cli_runs_end_to_end_offline(tmp_path: Path) -> None:
     reloaded = load_bhajans(corpus_path)
     assert len(reloaded) == 1
     assert reloaded[0].title == "एकता"
+
+
+def test_discover_bhajan_paths_walks_pagination_politely_and_deduplicates() -> None:
+    """Index discovery follows ?page= links without loops, deduplicates IDs, and honors delay."""
+    base = "https://example.invalid"
+    client = StubHttpClient(
+        {
+            f"{base}/robots.txt": None,
+            f"{base}/bhajan": (
+                "<html><body>"
+                "<a href='/bhajan/10'>A</a><a href='/bhajan/20'>B</a>"
+                "<a href='/bhajan/10'>Dup</a>"
+                "<a href='https://other.invalid/yourpage'>Social</a>"
+                "<a href='/bhajan?page=2'>Next</a>"
+                "</body></html>"
+            ),
+            f"{base}/bhajan?page=2": (
+                "<html><body>"
+                "<a href='/bhajan/30'>C</a>"
+                "<a href='/bhajan?page=1'>Prev</a>"
+                "<a href='/bhajan?page=3'>Next</a>"
+                "</body></html>"
+            ),
+            f"{base}/bhajan?page=3": (
+                "<html><body>"
+                "<a href='/bhajan/40'>D</a>"
+                "<a href='/bhajan?page=2'>Prev</a>"
+                "</body></html>"
+            ),
+        }
+    )
+
+    capped_delays: list[float] = []
+    capped = discover_bhajan_paths(
+        base_url=base,
+        max_pages=2,
+        delay_seconds=0.5,
+        http_client=client,
+        sleep=capped_delays.append,
+    )
+    assert capped == ["/bhajan/10", "/bhajan/20", "/bhajan/30"]
+    assert capped_delays == [0.5, 0.5]
+
+    all_paths = discover_bhajan_paths(
+        base_url=base,
+        delay_seconds=0.0,
+        http_client=StubHttpClient(client._responses),
+        sleep=lambda _: None,
+    )
+    assert all_paths == ["/bhajan/10", "/bhajan/20", "/bhajan/30", "/bhajan/40"]
+
+
+def test_discover_bhajan_paths_obeys_robots_txt_disallow() -> None:
+    """Index discovery returns empty list without fetching when index path is disallowed."""
+    base = "https://example.invalid"
+    client = StubHttpClient(
+        {
+            f"{base}/robots.txt": "User-agent: *\nDisallow: /bhajan\n",
+            f"{base}/bhajan": "<html><a href='/bhajan/1'>X</a></html>",
+        }
+    )
+
+    paths = discover_bhajan_paths(
+        base_url=base,
+        delay_seconds=0.0,
+        http_client=client,
+        sleep=lambda _: None,
+    )
+
+    assert paths == []
+    assert f"{base}/bhajan" not in client.requested_urls
+
+
+def test_build_corpus_skips_empty_soft_404_snapshots(tmp_path: Path) -> None:
+    """Empty soft-404 Raw Snapshots (no title, chorus, or stanzas) are excluded from the corpus."""
+    raw_dir = tmp_path / "raw"
+    raw_dir.mkdir()
+    (raw_dir / "bhajan_1.html").write_text("Bhajan not found", encoding="utf-8")
+    (raw_dir / "bhajan_6.html").write_text(
+        "<html lang='mr'><body><h2 class='bhajan-title'>एकता</h2>"
+        "<div class='bhajan-text'><p>सगळे मिळून राहू ॥</p></div></body></html>",
+        encoding="utf-8",
+    )
+    corpus_path = tmp_path / "processed" / "bhajans.jsonl"
+
+    stats = build_corpus_from_snapshots(
+        raw_dir, base_url="https://example.invalid", output_path=corpus_path
+    )
+
+    assert stats.total_bhajans == 1
+    assert stats.warnings == ()
+    reloaded = load_bhajans(corpus_path)
+    assert [b.id for b in reloaded] == [6]
+
+
+def test_fetcher_cli_from_index_discovers_fetches_and_builds_corpus(tmp_path: Path) -> None:
+    """CLI --from-index discovers real Bhajan paths from index pages and builds the corpus."""
+    base = "https://example.invalid"
+    client = StubHttpClient(
+        {
+            f"{base}/robots.txt": None,
+            f"{base}/bhajan": (
+                "<html><body><a href='/bhajan/10'>A</a>"
+                "<a href='/bhajan/20'>B</a>"
+                "<a href='/bhajan?page=2'>Next</a></body></html>"
+            ),
+            f"{base}/bhajan/10": (
+                "<html lang='mr'><body><h2 class='bhajan-title'>एकता</h2>"
+                "<div class='bhajan-text'><p>प्रेम</p></div></body></html>"
+            ),
+            f"{base}/bhajan/20": (
+                "<html lang='hi'><body><h2 class='bhajan-title'>सेवा</h2>"
+                "<div class='bhajan-text'><p>सत्य</p></div></body></html>"
+            ),
+        }
+    )
+    snapshot_dir = tmp_path / "raw"
+    corpus_path = tmp_path / "processed" / "bhajans.jsonl"
+
+    exit_code = main(
+        [
+            "--base-url",
+            base,
+            "--snapshot-dir",
+            str(snapshot_dir),
+            "--output",
+            str(corpus_path),
+            "--delay",
+            "0",
+            "--from-index",
+            "--max-pages",
+            "1",
+        ],
+        http_client=client,
+        sleep=lambda _: None,
+    )
+
+    assert exit_code == 0
+    reloaded = load_bhajans(corpus_path)
+    assert [b.id for b in reloaded] == [10, 20]
