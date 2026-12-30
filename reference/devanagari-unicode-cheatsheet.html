@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Devanagari Unicode NFC &amp; Bhajan Normalization</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Reference Sheet</div>
+      <h1>Devanagari Unicode NFC &amp; Corpus Hygiene</h1>
+      <p class="subtitle">Quick printable reference for Issue #2 and all downstream Tokenizer &amp; Grounded Q&amp;A modules.</p>
+      <div class="meta-bar">
+        <span>Back to <a href="../lessons/0001-devanagari-unicode-and-bhajan-structure.html">Lesson 01</a></span>
+        <span>Primary specs: <a href="https://unicode.org/reports/tr15/">UAX #15</a> · <a href="https://docs.python.org/3/library/unicodedata.html">Python unicodedata</a></span>
+      </div>
+    </header>
+
+    <h2>1. Devanagari Code-Point Anatomy</h2>
+    <table>
+      <thead>
+        <tr><th>Unit</th><th>Example</th><th>Code Points</th><th>Why it matters</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Consonant + <em>Matra</em></td>
+          <td><code>तु</code>, <code>दा</code></td>
+          <td><code>U+0924 U+0941</code></td>
+          <td>One visual syllable is 2+ code points; <code>len()</code> counts code points, not syllables.</td>
+        </tr>
+        <tr>
+          <td>Conjunct (<em>Halant / Virama</em>)</td>
+          <td><code>ड्या</code></td>
+          <td><code>U+0921 U+094D U+092F U+093E</code></td>
+          <td><code>U+094D</code> (<code>्</code>) joins consonants; never strip it during cleaning.</td>
+        </tr>
+        <tr>
+          <td>Nukta Letter (Exclusion!)</td>
+          <td><code>फ़</code></td>
+          <td><code>U+095E</code> vs <code>U+092B U+093C</code></td>
+          <td>Visually identical, <code>==</code> is <code>False</code> raw; <code>NFC</code> collapses both to <code>U+092B U+093C</code>.</td>
+        </tr>
+        <tr>
+          <td>Devanagari Punctuation (Danda)</td>
+          <td><code>।</code> / <code>॥</code></td>
+          <td><code>U+0964</code> / <code>U+0965</code></td>
+          <td>Marks rhythm and stanza endings in a <strong>Bhajan</strong>; preserve intact.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>2. The Four Unicode Normalization Forms (UAX #15)</h2>
+    <table>
+      <thead>
+        <tr><th>Form</th><th>Operation</th><th>Lossy?</th><th>Use in Bhajan-GPT</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>NFC</code></td><td>Canonical Decompose → Canonical Compose</td><td>No</td><td><strong>Standard:</strong> run on every <strong>Raw Snapshot</strong> before storage or tokenization.</td></tr>
+        <tr><td><code>NFD</code></td><td>Canonical Decompose only</td><td>No</td><td>Not our storage form (splits composable sequences).</td></tr>
+        <tr><td><code>NFKC</code></td><td>Compatibility Decompose → Compose</td><td>Yes</td><td>Avoid by default; can alter formatting distinctions.</td></tr>
+        <tr><td><code>NFKD</code></td><td>Compatibility Decompose only</td><td>Yes</td><td>Avoid by default; lossy.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>3. Canonical Bhajan Schema &amp; Split Invariants</h2>
+    <ul>
+      <li><strong>Bhajan fields:</strong> canonical numeric <code>id</code>, canonical <code>source_url</code>, NFC-normalized <code>title</code>, optional <strong>Chorus</strong> (<code>chorus</code>), ordered <strong>Stanzas</strong> (<code>stanzas</code>), and <strong>Language</strong> (<code>marathi</code> | <code>hindi</code> | <code>mixed</code> | <code>unknown</code>).</li>
+      <li><strong>Dataset Split invariant:</strong> partition strictly by whole <strong>Bhajan</strong> (seeded, deterministic) so no <strong>Bhajan</strong> or repeating <strong>Chorus</strong> ever spans both <code>train</code> and <code>val</code>.</li>
+      <li><strong>Repo hygiene (ADR-0002):</strong> keep full <strong>Raw Snapshots</strong> and <strong>Bhajan Corpus</strong> gitignored; commit only the 3-<strong>Bhajan</strong> <strong>Test Fixture</strong>.</li>
+    </ul>
+  </main>
+</body>
+</html>

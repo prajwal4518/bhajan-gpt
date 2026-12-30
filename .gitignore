@@ -18,6 +18,7 @@ __pycache__/
 # Notebooks
 .ipynb_checkpoints/
 
-# Local environment & OS
+# Local environment, personal notes & OS
 .env
+NOTES.md
 .DS_Store

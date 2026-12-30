@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 01: Devanagari Unicode NFC &amp; Bhajan Corpus Hygiene</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 01 (Issue #2)</div>
+      <h1>Devanagari Unicode NFC &amp; Whole-Bhajan Splits</h1>
+      <p class="subtitle">Before a single matrix multiply runs, bad Unicode bytes or leaky splits silently corrupt your <strong>Tokenizer</strong> and validation loss.</p>
+      <div class="meta-bar">
+        <span>~5 min read + recall check</span>
+        <span>Reference: <a href="../reference/devanagari-unicode-cheatsheet.html">Devanagari Unicode Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Concrete Input → Output Data Flow</h2>
+      <p>
+        Think of our corpus pipeline like a log-ingestion pipeline feeding OpenSearch: if two servers emit the same field name with invisible encoding differences, your index fragments silently. In an LLM pipeline, every inconsistent byte turns into a duplicate vocabulary entry or a broken evaluation score.
+      </p>
+
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Input</div>
+          <div class="step-title">Raw Snapshot</div>
+          <p>Unmodified HTML page from the configured source site (gitignored).</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 1</div>
+          <div class="step-title">Unicode NFC Clean</div>
+          <p><code>unicodedata.normalize("NFC", text)</code> maps equivalent Devanagari bytes to one canonical form.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 2</div>
+          <div class="step-title">Typed Bhajan</div>
+          <p>Canonical ID, source URL, title, optional <strong>Chorus</strong>, ordered <strong>Stanzas</strong>, and <strong>Language</strong>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Output</div>
+          <div class="step-title">Dataset Split</div>
+          <p>Deterministic whole-<strong>Bhajan</strong> <code>train</code> / <code>val</code> split with zero leakage.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Interactive: Why Visually Identical Devanagari Fails <code>==</code></h2>
+      <p>
+        In Python, strings are sequences of <strong>Unicode code points</strong>, not visual syllables. Look at <code>तुकड्यादास</code>: humans see 5 syllables, but Python sees <strong>10 code points</strong> (consonants, vowel <em>matras</em>, and the joining <em>halant</em> <code>्</code>).
+      </p>
+      <p>
+        Even trickier: a single Devanagari letter with a <em>nukta</em> dot like <code>फ़</code> can arrive as one precomposed code point (<code>U+095E</code>) or two code points (<code>U+092B</code> + <code>U+093C</code>). Under <a href="https://unicode.org/reports/tr15/">Unicode Standard Annex #15 (UAX #15)</a>, <code>U+095E</code> sits in the <em>Composition Exclusion Table</em>—so running <strong>NFC</strong> canonically converts <em>both</em> inputs into the exact same two-code-point sequence <code>U+092B U+093C</code>.
+      </p>
+
+      <div class="widget" id="nfc-explorer">
+        <div class="widget-controls">
+          <button class="btn active" data-mode="nukta">Example A: Two spellings of फ़कीर</button>
+          <button class="btn" data-mode="name">Example B: 5 syllables = 10 code points (तुकड्यादास)</button>
+          <button class="btn primary" id="toggle-nfc">Apply unicodedata.normalize("NFC")</button>
+        </div>
+        <div id="nfc-stage"></div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Key insight for Tokenizers</div>
+        Without <strong>NFC</strong> at ingestion, a <strong>Tokenizer</strong> treats <code>\u095eकीर</code> and <code>\u092b\u093cकीर</code> as two completely different words, wasting vocabulary slots and splitting training signal. Always normalize at the corpus pipeline seam using <a href="https://docs.python.org/3/library/unicodedata.html">Python's <code>unicodedata.normalize("NFC", text)</code></a>.
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Whole-Bhajan Dataset Splits (No Chorus Leakage)</h2>
+      <p>
+        A classic beginner shortcut is concatenating every <strong>Bhajan</strong> into one giant string and slicing the first 90% as <code>train</code> and the last 10% as <code>val</code>. That breaks on devotional poetry: if a <strong>Bhajan</strong> is split down the middle—or shares a repeating <strong>Chorus</strong> across the boundary—your validation score measures memorization instead of generalization.
+      </p>
+
+      <div class="compare-grid">
+        <div class="card">
+          <span class="badge bad">Leaky · Token-Offset Split</span>
+          <h3>Concatenate → Slice at 90%</h3>
+          <p><strong>Bhajan #42</strong> starts in <code>train</code> (with its <strong>Chorus</strong> and Stanza 1) and finishes in <code>val</code> (Stanza 2 + repeated <strong>Chorus</strong>). Validation loss looks artificially low.</p>
+        </div>
+        <div class="card">
+          <span class="badge ok">Clean · Whole-Bhajan Split</span>
+          <h3>Seeded Shuffle → Assign Whole Bhajans</h3>
+          <p>Every <strong>Bhajan</strong> lives 100% in <code>train</code> or 100% in <code>val</code>. Validation loss honestly measures how well the <strong>Base Model</strong> handles unseen <strong>Bhajans</strong>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-01">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback below each question.</p>
+
+      <div class="quiz-q" data-answer="1" data-explanation="UAX #15 NFC decomposes and canonically recomposes (respecting composition exclusions) so canonically equivalent strings always share one identical code-point sequence.">
+        <p class="quiz-prompt">1. Two visually identical Devanagari words (<code>फ़कीर</code>) compare <code>False</code> in Python before cleaning. What does <code>unicodedata.normalize("NFC", text)</code> guarantee?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Strips combining vowel signs from Devanagari text.</button>
+          <button class="quiz-opt">Maps equivalent strings to one canonical sequence.</button>
+          <button class="quiz-opt">Splits every multi-letter word into random tokens.</button>
+          <button class="quiz-opt">Deletes punctuation marks and spaces from strings.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Partitioning by whole Bhajan keeps every Bhajan's Chorus and Stanzas on one side of the Dataset Split so validation loss reflects true generalization.">
+        <p class="quiz-prompt">2. Why does Bhajan-GPT partition its <strong>Dataset Split</strong> strictly by whole <strong>Bhajan</strong> instead of slicing one combined stream at 90% / 10%?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">PyTorch rejects inputs when lengths are not balanced.</button>
+          <button class="quiz-opt">Python fails when slicing Devanagari text at random.</button>
+          <button class="quiz-opt">Prevents one Bhajan or Chorus leaking across splits.</button>
+          <button class="quiz-opt">Reduces total disk usage inside the local repository.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Devanagari syllables combine consonants, dependent vowel matras (ु, ा), and halant (्) into separate Unicode code points, which Python's len() counts individually.">
+        <p class="quiz-prompt">3. In Python, <code>len("तुकड्यादास")</code> returns <code>10</code> even though you see <code>5</code> visual syllables. Why?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Python counts each consonant, matra, and halant point.</button>
+          <button class="quiz-opt">Python doubles string length for every non-ASCII word.</button>
+          <button class="quiz-opt">Python stores each UTF-8 byte as one single character.</button>
+          <button class="quiz-opt">Python inserts hidden spaces between adjacent letters.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-score"></div>
+    </section>
+
+    <footer class="lesson-footer">
+      <p>
+        <strong>Recommended primary source:</strong> Skim Section 1 &amp; 2 of
+        <a href="https://unicode.org/reports/tr15/">Unicode Standard Annex #15 (UAX #15)</a>
+        and keep the <a href="../reference/devanagari-unicode-cheatsheet.html">Devanagari Unicode Cheat Sheet</a> handy.
+      </p>
+      <p>
+        <strong>Questions or anything fuzzy?</strong> Ask your teacher agent directly (or run <code>/wait-what</code> on any term) before we write our first Red test for Issue #2!
+      </p>
+    </footer>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const stage = document.getElementById('nfc-stage');
+      const toggleBtn = document.getElementById('toggle-nfc');
+      const modeBtns = document.querySelectorAll('[data-mode]');
+      let mode = 'nukta';
+      let normalized = false;
+
+      function toPills(str, highlightHexes, okMode) {
+        return Array.from(str).map(function (ch) {
+          const hex = 'U+' + ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+          const cls = okMode ? 'cp-pill ok' : (highlightHexes.includes(hex) ? 'cp-pill highlight' : 'cp-pill');
+          return '<span class="' + cls + '"><span class="ch">' + ch + '</span><span class="hex">' + hex + '</span></span>';
+        }).join('');
+      }
+
+      function render() {
+        toggleBtn.textContent = normalized ? 'Reset to Raw Input' : 'Apply unicodedata.normalize("NFC")';
+
+        if (mode === 'nukta') {
+          const rawA = '\u095e\u0915\u0940\u0930';
+          const rawB = '\u092b\u093c\u0915\u0940\u0930';
+          const curA = normalized ? rawA.normalize('NFC') : rawA;
+          const curB = normalized ? rawB.normalize('NFC') : rawB;
+          const eq = curA === curB;
+
+          stage.innerHTML =
+            '<div class="compare-grid">' +
+              '<div class="card"><strong>Source A (' + curA.length + ' code points): ' + curA + '</strong>' +
+                '<div class="pill-row">' + toPills(curA, ['U+095E'], normalized) + '</div></div>' +
+              '<div class="card"><strong>Source B (' + curB.length + ' code points): ' + curB + '</strong>' +
+                '<div class="pill-row">' + toPills(curB, ['U+092B', 'U+093C'], normalized) + '</div></div>' +
+            '</div>' +
+            '<p style="margin:0.4rem 0 0;font-family:var(--sans);font-size:0.9rem;">Python <code>source_a == source_b</code>: ' +
+              '<span class="badge ' + (eq ? 'ok' : 'bad') + '">' + (eq ? 'True (Canonical Match)' : 'False (Silent Mismatch!)') + '</span></p>';
+        } else {
+          const word = 'तुकड्यादास';
+          const cur = normalized ? word.normalize('NFC') : word;
+          stage.innerHTML =
+            '<div class="card"><strong>' + cur + '</strong> — 5 visual syllables, <strong>' + cur.length + ' Unicode code points</strong>' +
+              '<div class="pill-row">' + toPills(cur, ['U+0941', 'U+094D', 'U+093E'], false) + '</div>' +
+              '<p style="margin:0;font-family:var(--sans);font-size:0.86rem;color:var(--muted);">Highlighted code points are dependent vowel <em>matras</em> (<code>U+0941</code>, <code>U+093E</code>) and the conjunct <em>halant</em> (<code>U+094D</code>).</p>' +
+            '</div>';
+        }
+      }
+
+      modeBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          mode = b.dataset.mode;
+          normalized = false;
+          modeBtns.forEach(function (x) { x.classList.remove('active'); });
+          b.classList.add('active');
+          render();
+        });
+      });
+
+      toggleBtn.addEventListener('click', function () {
+        normalized = !normalized;
+        render();
+      });
+
+      render();
+    })();
+  </script>
+</body>
+</html>
