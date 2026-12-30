@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 03: Custom From-Scratch Devanagari BPE Tokenizer</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 03 (Issue #5)</div>
+      <h1>Byte-Pair Encoding (BPE): Compressing Devanagari Into Subwords</h1>
+      <p class="subtitle">Every Devanagari character costs <strong>3 UTF-8 bytes</strong>. Learn how BPE merges frequent pairs into compact subwords so our <strong>Base Model</strong> sees far more of each <strong>Bhajan</strong> inside its <strong>Context Window</strong>.</p>
+      <div class="meta-bar">
+        <span>~5 min read + recall check</span>
+        <span>Prev: <a href="./0002-char-tokenizer-and-bigram-baseline.html">Lesson 02</a></span>
+        <span>Reference: <a href="../reference/bpe-tokenizer-cheatsheet.html">BPE Tokenizer Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Why Character Tokenizers &amp; English BPE Both Fall Short</h2>
+      <p>
+        Think of your model's <strong>Context Window</strong> (say, 128 or 256 tokens) like a fixed-size network packet payload. The more compact your encoding, the more <strong>Chorus</strong> and <strong>Stanza</strong> context fits in one forward pass — and attention cost scales quadratically (<code>O(T<sup>2</sup>)</code>) with token count!
+      </p>
+
+      <table>
+        <thead>
+          <tr><th>Word</th><th>UTF-8 Bytes (English BPE fallback)</th><th>Char Tokenizer</th><th>Custom Devanagari BPE</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>hello</code></td><td>5 bytes (1.0/char)</td><td>5 tokens</td><td>1 token</td></tr>
+          <tr><td><code>भजन</code></td><td><strong>9 bytes</strong> (3.0/char)</td><td>3 tokens</td><td><strong>1 token</strong></td></tr>
+          <tr><td><code>गांधीजी</code></td><td><strong>21 bytes</strong> (3.0/char)</td><td>7 tokens</td><td><strong>1–2 tokens</strong></td></tr>
+          <tr><td><code>तुकड्यादास</code></td><td><strong>30 bytes</strong> (3.0/char)</td><td>10 tokens</td><td><strong>1–2 tokens</strong></td></tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <div class="callout-title">Why Byte-Level BPE? (Zero Unknown-Character Crashes)</div>
+        Just like <a href="https://github.com/karpathy/minbpe">Karpathy's <code>minbpe</code></a> and GPT-2, starting our base vocabulary from all <strong>256 raw UTF-8 bytes</strong> (<code>0..255</code>) means <em>any</em> Unicode string can always be encoded losslessly — no <code>Unknown character</code> crashes ever. Then BPE merges frequent adjacent pairs (first reassembling 3-byte Devanagari letters, then syllables, then whole Marathi/Hindi words) into new token IDs <code>256, 257, …</code>.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Concrete Input → Output Flow (Train &amp; Encode)</h2>
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Step 1</div>
+          <div class="step-title">Split Special Tokens</div>
+          <p>Match <code>&lt;|endoftext|&gt;</code>, <code>&lt;|user|&gt;</code>, etc. atomically so BPE never merges across turn boundaries.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 2</div>
+          <div class="step-title">UTF-8 Byte Stream</div>
+          <p>NFC-normalize text chunks and convert to integer byte IDs <code>0..255</code>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 3</div>
+          <div class="step-title">Iterative Pair Merge</div>
+          <p>Count adjacent pairs <code>(a, b)</code>; replace the most frequent pair with a new token ID. Repeat <code>M</code> times.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 4</div>
+          <div class="step-title">Rank-Ordered Encode</div>
+          <p>On new text, repeatedly apply whichever learned pair in the sequence has the <strong>lowest merge ID</strong> first.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Interactive: Watch BPE Compress <code>"भजन भजन । जन भजन"</code></h2>
+      <p>
+        Step through 3 BPE merges below (shown at the symbol level for visual clarity; byte-level BPE runs the exact same loop starting from UTF-8 bytes):
+      </p>
+
+      <div class="widget" id="bpe-stepper">
+        <div class="widget-controls">
+          <button class="btn active" data-step="0">Start (16 tokens)</button>
+          <button class="btn" data-step="1">Merge #1: ज + न</button>
+          <button class="btn" data-step="2">Merge #2: भ + जन</button>
+          <button class="btn" data-step="3">Merge #3: भजन + ␠</button>
+        </div>
+        <div id="bpe-stage"></div>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-03">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback below each question.</p>
+
+      <div class="quiz-q" data-answer="1" data-explanation="Each Devanagari code point is 3 UTF-8 bytes, and an English-trained BPE vocabulary has very few Devanagari merges, so it falls back to emitting many raw byte tokens per word.">
+        <p class="quiz-prompt">1. Why does an English-centric byte-level BPE tokenizer perform poorly on Marathi and Hindi <strong>Bhajans</strong>?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">It strips Devanagari vowel marks before encoding text.</button>
+          <button class="quiz-opt">It splits rare Devanagari words into many UTF-8 bytes.</button>
+          <button class="quiz-opt">It refuses to encode any non-ASCII Unicode characters.</button>
+          <button class="quiz-opt">It merges whole Bhajan Stanzas into one single token.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Because later merges can depend on tokens created by earlier merges (like 'भ' + 'जन' depending on 'ज' + 'न'), encoding must always apply the pair with the lowest rank learned during training.">
+        <p class="quiz-prompt">2. During BPE <code>encode(text)</code>, when multiple learned merge pairs appear in the current token sequence, which pair must you merge next?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">The pair making the longest Devanagari text string.</button>
+          <button class="quiz-opt">The pair located last inside the current sequence.</button>
+          <button class="quiz-opt">The pair with the lowest rank learned in training.</button>
+          <button class="quiz-opt">The pair combining the largest two token integers.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Every Unicode string can be represented as UTF-8 bytes 0..255, so byte-level BPE can encode any unseen character or punctuation losslessly without ever failing on an unknown token.">
+        <p class="quiz-prompt">3. Why does byte-level BPE start from the 256 raw UTF-8 bytes instead of only characters seen in the training corpus?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Any Unicode string encodes cleanly without unknown errors.</button>
+          <button class="quiz-opt">PyTorch embeddings only accept vocabulary sizes above 256.</button>
+          <button class="quiz-opt">UTF-8 bytes never require Unicode NFC cleaning beforehand.</button>
+          <button class="quiz-opt">Starting from bytes avoids storing any BPE merge priority.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-score"></div>
+    </section>
+
+    <footer class="lesson-footer">
+      <p>
+        <strong>Recommended primary sources:</strong>
+        <a href="https://arxiv.org/abs/1508.07909">Sennrich et al. (2016) — BPE Subword Units</a> and
+        <a href="https://github.com/karpathy/minbpe"><code>karpathy/minbpe</code></a>, plus the
+        <a href="../reference/bpe-tokenizer-cheatsheet.html">BPE Tokenizer Cheat Sheet</a>.
+      </p>
+      <p>
+        <strong>Questions or anything fuzzy?</strong> Ask your teacher agent (or run <code>/wait-what</code> on UTF-8 bytes, merge rank order, or compression ratio) before we confirm the Issue #5 seam and start <code>/tdd</code>!
+      </p>
+    </footer>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const stage = document.getElementById('bpe-stage');
+      const btns = document.querySelectorAll('#bpe-stepper [data-step]');
+
+      function esc(s) {
+        return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      }
+
+      const steps = [
+        {
+          tokens: [['भ',4],['ज',2],['न',3],['␠',1],['भ',4],['ज',2],['न',3],['␠',1],['।',5],['␠',1],['ज',2],['न',3],['␠',1],['भ',4],['ज',2],['न',3]],
+          highlightId: null,
+          merges: 'None yet',
+          note: '16 tokens total. Most frequent adjacent pair: (ज, न) appears 4 times.'
+        },
+        {
+          tokens: [['भ',4],['जन',6],['␠',1],['भ',4],['जन',6],['␠',1],['।',5],['␠',1],['जन',6],['␠',1],['भ',4],['जन',6]],
+          highlightId: 6,
+          merges: '(2:ज, 3:न) → 6:जन',
+          note: 'Compressed 16 → 12 tokens (25% shorter). Next most frequent pair: (भ, जन) appears 3 times.'
+        },
+        {
+          tokens: [['भजन',7],['␠',1],['भजन',7],['␠',1],['।',5],['␠',1],['जन',6],['␠',1],['भजन',7]],
+          highlightId: 7,
+          merges: '(2:ज, 3:न) → 6:जन  |  (4:भ, 6:जन) → 7:भजन',
+          note: 'Compressed 16 → 9 tokens! Notice merge #2 used token 6 created by merge #1 — that is why encode() must apply lower-rank merges first.'
+        },
+        {
+          tokens: [['भजन␠',8],['भजन␠',8],['।',5],['␠',1],['जन',6],['␠',1],['भजन',7]],
+          highlightId: 8,
+          merges: '(2:ज, 3:न) → 6:जन  |  (4:भ, 6:जन) → 7:भजन  |  (7:भजन, 1:␠) → 8:भजन␠',
+          note: 'Compressed 16 → 7 tokens (2.3× compression in just 3 merges!).'
+        }
+      ];
+
+      function show(idx) {
+        const s = steps[idx];
+        const pills = s.tokens.map(function (pair) {
+          const cls = pair[1] === s.highlightId ? 'cp-pill ok' : 'cp-pill';
+          return '<span class="' + cls + '"><span class="ch">' + esc(pair[0]) + '</span><span class="hex">ID ' + pair[1] + '</span></span>';
+        }).join('');
+        stage.innerHTML =
+          '<div class="pill-row">' + pills + '</div>' +
+          '<p style="margin:0.4rem 0;font-family:var(--sans);font-size:0.86rem;"><strong>Merge table:</strong> <code>' + esc(s.merges) + '</code></p>' +
+          '<p style="margin:0;font-family:var(--sans);font-size:0.88rem;color:var(--muted);">' + esc(s.note) + '</p>';
+        btns.forEach(function (b, i) { b.classList.toggle('active', i === idx); });
+      }
+
+      btns.forEach(function (b) {
+        b.addEventListener('click', function () { show(Number(b.dataset.step)); });
+      });
+      show(0);
+    })();
+  </script>
+</body>
+</html>

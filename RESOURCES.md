@@ -14,11 +14,14 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Official PyTorch reference combining `log_softmax` and negative log-likelihood loss cleanly from raw logits. Use for: next-token language modeling loss and **SFT** `ignore_index` masking.
 - [PyTorch `torch.multinomial` Documentation](https://pytorch.org/docs/stable/generated/torch.multinomial.html)
   Official PyTorch reference for sampling token indices from probability distributions. Use for: autoregressive next-token decoding in Bigram and GPT models.
+- [Paper: _Neural Machine Translation of Rare Words with Subword Units_ — Sennrich, Haddow & Birch (ACL 2016 / arXiv:1508.07909)](https://arxiv.org/abs/1508.07909)
+  Foundational paper adapting Byte-Pair Encoding (BPE) from compression to open-vocabulary subword tokenization. Use for: understanding iterative pair merging and why subwords solve OOV words.
+- [Repo: `karpathy/minbpe` — Minimal, clean code for the BPE algorithm](https://github.com/karpathy/minbpe)
+  Clean educational reference implementation of byte-level BPE (`BasicTokenizer` and `RegexTokenizer`) showing training merges, rank-ordered encoding, and special-token handling. Use for: designing and verifying our from-scratch Devanagari BPE **Tokenizer** (Issue #5).
 
 ## Gaps
 
 Primary sources to fetch and verify in upcoming modules:
-- Byte-Pair Encoding & Devanagari tokenization (Sennrich et al. 2016; Karpathy `minbpe`) — needed for Issue #4/#5.
 - Transformer & GPT-2 architecture (Vaswani et al. 2017; Radford et al. 2019; PyTorch `torch.nn` docs) — needed for Issue #6/#7.
 - Modern upgrades (RMSNorm, RoPE, SwiGLU, KV Cache papers/specs) — needed for Issue #10.
 - Retrieval-Augmented Generation & LoRA (Lewis et al. 2020; Hu et al. 2021) — needed for Issue #11/#12.

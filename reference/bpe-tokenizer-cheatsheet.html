@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Byte-Pair Encoding (BPE) for Devanagari</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Reference Sheet</div>
+      <h1>Byte-Pair Encoding (BPE) Tokenizer</h1>
+      <p class="subtitle">Quick printable reference for Issue #5 (ADR-0003): byte-level Devanagari BPE training, encoding, decoding, and special tokens.</p>
+      <div class="meta-bar">
+        <span>Back to <a href="../lessons/0003-devanagari-bpe-tokenizer.html">Lesson 03</a></span>
+        <span>Prev: <a href="./tokenizer-and-bigram-cheatsheet.html">Tokenizer &amp; Bigram Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <h2>1. Byte-Level BPE Vocabulary Layout</h2>
+    <table>
+      <thead>
+        <tr><th>ID Range</th><th>Contents</th><th>Notes</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>0 .. 255</code></td><td>All 256 raw UTF-8 bytes</td><td>Guarantees <strong>zero unknown-token errors</strong> on any Unicode string.</td></tr>
+        <tr><td><code>256 .. 256 + M - 1</code></td><td><code>M</code> learned BPE merges</td><td>Ordered merge table <code>(left_id, right_id) → new_id</code>; lower ID = higher merge priority.</td></tr>
+        <tr><td><code>256 + M .. V - 1</code></td><td>Reserved special tokens</td><td><code>&lt;|endoftext|&gt;</code>, <code>&lt;|user|&gt;</code>, <code>&lt;|assistant|&gt;</code>, <code>&lt;|end|&gt;</code> — matched atomically before BPE.</td></tr>
+      </tbody>
+    </table>
+
+    <h2>2. The Three Algorithms</h2>
+    <table>
+      <thead>
+        <tr><th>Operation</th><th>Algorithm</th><th>Key Invariant</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Train</strong></td>
+          <td>Convert NFC text to UTF-8 byte IDs (split around special tokens). Repeat <code>M</code> times: count adjacent pairs, merge the most frequent pair <code>(a, b) → next_id</code>.</td>
+          <td>Deterministic tie-breaking (e.g., lexicographically smallest pair) gives identical artifacts across runs.</td>
+        </tr>
+        <tr>
+          <td><strong>Encode</strong></td>
+          <td>Split around atomic special tokens. For each NFC text chunk, convert to UTF-8 byte IDs and repeatedly merge the pair with the <strong>lowest learned merge ID</strong> until no learned pair remains.</td>
+          <td>Must merge in <em>training rank order</em> (lowest merge ID first), not arbitrary order.</td>
+        </tr>
+        <tr>
+          <td><strong>Decode</strong></td>
+          <td>Map each special ID to its string; expand each byte/merged ID back to its raw bytes and decode UTF-8.</td>
+          <td><code>decode(encode(s)) == NFC(s)</code> (100% lossless on NFC text).</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>3. Why Custom Devanagari BPE Beats Both Extremes</h2>
+    <ul>
+      <li><strong>Raw UTF-8 bytes (English-centric fallback):</strong> 1 Devanagari code point = <strong>3 UTF-8 bytes</strong> (<code>तुकड्यादास</code> = 30 bytes!). Wastes the <strong>Context Window</strong>.</li>
+      <li><strong>Character Tokenizer:</strong> 1 code point = 1 token (<code>तुकड्यादास</code> = 10 tokens), but fails on unseen characters and still splits frequent words.</li>
+      <li><strong>Custom Devanagari BPE (~2,000–4,000 vocab):</strong> Learns frequent Marathi/Hindi syllables and words (<code>भजन</code>, <code>तुकड्यादास</code>, <code>।।</code>), packing 3–6× more <strong>Bhajan</strong> text into the same <strong>Context Window</strong> with zero unknown-character errors.</li>
+    </ul>
+  </main>
+</body>
+</html>
