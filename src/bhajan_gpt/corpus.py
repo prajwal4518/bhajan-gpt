@@ -7,7 +7,7 @@ import random
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -96,6 +96,15 @@ def load_bhajans(path: Path | str) -> list[Bhajan]:
                 continue
             bhajans.append(normalize_bhajan(json.loads(stripped)))
     return bhajans
+
+
+def save_bhajans(bhajans: Sequence[Bhajan], path: Path | str) -> None:
+    """Write normalized Bhajans to a UTF-8 JSONL file."""
+    out_file = Path(path)
+    out_file.parent.mkdir(parents=True, exist_ok=True)
+    with out_file.open("w", encoding="utf-8") as handle:
+        for bhajan in bhajans:
+            handle.write(json.dumps(asdict(bhajan), ensure_ascii=False) + "\n")
 
 
 def summarize_corpus(bhajans: Sequence[Bhajan]) -> CorpusStats:
