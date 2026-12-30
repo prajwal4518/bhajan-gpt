@@ -1,0 +1,23 @@
+# Scraped & processed bhajan corpus (never commit bulk site data)
+data/
+
+# Model checkpoints & weights
+checkpoints/
+*.pt
+*.pth
+*.safetensors
+
+# Python & uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Local environment & OS
+.env
+.DS_Store
