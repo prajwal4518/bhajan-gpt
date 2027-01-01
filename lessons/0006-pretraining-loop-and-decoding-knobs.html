@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 06: Pretraining Stability &amp; Decoding Knobs</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+  <style>
+    .bar-row { display: grid; grid-template-columns: 76px 1fr 68px; align-items: center; gap: 0.6rem; margin: 0.35rem 0; font-size: 0.92rem; }
+    .bar-track { background: #e8e3d5; border-radius: 3px; height: 18px; overflow: hidden; }
+    .bar-fill { height: 100%; background: #2c5e7a; transition: width 0.2s ease, background 0.2s ease; }
+    .bar-fill.cut { background: #c9c2b2; }
+    .slider-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.8rem; margin-bottom: 0.9rem; }
+    .slider-box { background: #faf7ef; border: 1px solid #ddd6c5; border-radius: 4px; padding: 0.55rem 0.7rem; font-size: 0.88rem; }
+    .slider-box label { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 0.25rem; }
+    .slider-box input[type="range"] { width: 100%; }
+    svg.lr-chart { width: 100%; max-width: 620px; height: auto; display: block; margin: 0.6rem 0; background: #faf7ef; border: 1px solid #ddd6c5; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 06 (Issue #7)</div>
+      <h1>Pretraining Stability &amp; Autoregressive Decoding Knobs</h1>
+      <p class="subtitle">How our <strong>Pretraining</strong> loop turns random logits into decreasing validation perplexity without exploding — and how <code>temperature</code>, <code>top_k</code>, and <code>top_p</code> steer next-token sampling.</p>
+      <div class="meta-bar">
+        <span>~5 min read + interactive decoding + recall check</span>
+        <span>Prev: <a href="./0005-visualizing-tensor-shapes.html">Lesson 05</a></span>
+        <span>Reference: <a href="../reference/pretraining-and-decoding-cheatsheet.html">Pretraining &amp; Decoding Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Cross-Entropy &amp; Perplexity: One Concrete Scoreboard</h2>
+      <p>
+        During <strong>Pretraining</strong>, every step produces a validation cross-entropy loss <code>L</code>. Perplexity is simply <code>ppl = e<sup>L</sup></code> — think of it as the <strong>effective number of equally likely candidate tokens</strong> the <strong>Base Model</strong> is still guessing between at each position.
+      </p>
+      <table>
+        <thead>
+          <tr><th>Stage on 26 local Bhajans (<code>V = 103</code>)</th><th>Cross-Entropy Loss (<code>L</code>)</th><th>Perplexity (<code>e<sup>L</sup></code>)</th><th>What it looks like</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Untrained (step 0)</td><td><code>4.63</code> (<code>ln 103</code>)</td><td><code>103.0</code></td><td>Uniform random Devanagari noise</td></tr>
+          <tr><td><code>tiny-cpu</code> after 60 steps</td><td><code>3.50</code></td><td><code>33.0</code></td><td>Word spacing and <code>।।</code> punctuation emerge</td></tr>
+          <tr><td><code>tiny-cpu</code> resumed to 120 steps</td><td><code>3.23</code></td><td><code>25.4</code></td><td>Frequent Marathi/Hindi syllables appear</td></tr>
+          <tr><td>Confident predictor (target on GPU)</td><td><code>1.10</code></td><td><code>3.0</code></td><td>Narrowing to ~3 plausible next tokens</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>2. Three Stability Guards in the Pretraining Loop</h2>
+      <p>
+        Think of the loop in <code>src/bhajan_gpt/pretraining.py</code> like a reliable deployment pipeline with three safety guards around every gradient step:
+      </p>
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Guard 1</div>
+          <div class="step-title">AdamW Optimizer</div>
+          <p>Tracks per-parameter momentum and variance, while shrinking 2D+ weights directly via decoupled weight decay (<a href="https://arxiv.org/abs/1711.05101">Loshchilov &amp; Hutter, 2019</a>; <a href="https://pytorch.org/docs/stable/generated/torch.optim.AdamW.html">PyTorch AdamW</a>).</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Guard 2</div>
+          <div class="step-title">Warmup + Cosine LR</div>
+          <p>Ramps step size linearly from <code>0</code> to <code>max_lr</code> while weights are random, then glides along a cosine curve down to <code>min_lr</code> (<a href="https://arxiv.org/abs/1608.03983">SGDR, 2017</a>).</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Guard 3</div>
+          <div class="step-title">Gradient Clipping</div>
+          <p>Caps total gradient norm at <code>max_grad_norm = 1.0</code> like a circuit breaker so one noisy batch never wrecks weights (<a href="https://pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html">PyTorch clip_grad_norm_</a>).</p>
+        </div>
+      </div>
+
+      <svg class="lr-chart" viewBox="0 0 600 175" role="img" aria-label="Warmup plus cosine learning rate schedule curve">
+        <line x1="55" y1="20" x2="55" y2="140" stroke="#7a7262" stroke-width="1.2" />
+        <line x1="55" y1="140" x2="575" y2="140" stroke="#7a7262" stroke-width="1.2" />
+        <line x1="155" y1="20" x2="155" y2="140" stroke="#c9bfb0" stroke-dasharray="4 4" />
+        <line x1="55" y1="122" x2="575" y2="122" stroke="#c9bfb0" stroke-dasharray="3 3" />
+        <path d="M 55 140 L 155 30 C 260 30, 380 122, 540 122 L 575 122" fill="none" stroke="#2c5e7a" stroke-width="3" />
+        <circle cx="155" cy="30" r="4.5" fill="#b4432c" />
+        <circle cx="540" cy="122" r="4.5" fill="#2c5e7a" />
+        <text x="10" y="34" font-size="11" fill="#3a352b">max_lr</text>
+        <text x="12" y="126" font-size="11" fill="#3a352b">min_lr</text>
+        <text x="72" y="158" font-size="11" fill="#b4432c">linear warmup</text>
+        <text x="305" y="158" font-size="11" fill="#2c5e7a">cosine decay to min_lr</text>
+        <text x="530" y="158" font-size="11" fill="#555">clamped</text>
+      </svg>
+
+      <div class="callout">
+        <div class="callout-title">Self-Describing Checkpoints = Reproducible Builds</div>
+        Just like immutable container tags, our checkpoint saves weights, AdamW state, step count, RNG state, <strong>Model Preset</strong>, <strong>Architecture Mode</strong>, and the full <strong>Tokenizer</strong> payload together — so resuming at step 6 of 12 continues the exact same cosine curve and matches an uninterrupted 12-step run.
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Interactive: How <code>temperature</code>, <code>top_k</code>, and <code>top_p</code> Shape Next-Token Sampling</h2>
+      <p>
+        Suppose our <strong>Base Model</strong> outputs 5 raw next-token logits for Devanagari candidates <code>["भ", "ज", "न", "।", "ळ"]</code>: <code>[3.0, 2.2, 1.4, 0.2, -1.0]</code>. Move the knobs to watch probabilities sharpen, flatten, or get filtered out (see <a href="https://arxiv.org/abs/1904.09751">Holtzman et al., 2020</a> on why nucleus <code>top_p</code> beats pure greedy decoding):
+      </p>
+
+      <div class="widget" id="decode-playground">
+        <div class="slider-grid">
+          <div class="slider-box">
+            <label for="temp-slider"><span>temperature</span><code id="temp-val">1.00</code></label>
+            <input id="temp-slider" type="range" min="0" max="2.0" step="0.1" value="1.0" />
+          </div>
+          <div class="slider-box">
+            <label for="topk-slider"><span>top_k</span><code id="topk-val">5 (off)</code></label>
+            <input id="topk-slider" type="range" min="1" max="5" step="1" value="5" />
+          </div>
+          <div class="slider-box">
+            <label for="topp-slider"><span>top_p (nucleus)</span><code id="topp-val">1.00 (off)</code></label>
+            <input id="topp-slider" type="range" min="0.2" max="1.0" step="0.05" value="1.0" />
+          </div>
+        </div>
+        <div id="decode-bars"></div>
+        <p id="decode-note" style="margin-top:0.6rem;font-size:0.88rem;color:#4f493d;"></p>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-06">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback appears under each question.</p>
+
+      <div class="quiz-q" data-answer="2" data-explanation="At step 0, weights are random so initial gradients are noisy and large. Linear warmup keeps early step sizes small until AdamW momentum and variance estimates stabilize.">
+        <p class="quiz-prompt">1. Why do we ramp the learning rate linearly during warmup instead of starting at full <code>max_lr</code> on step 0?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Random initial weights require zero gradients before updating steps.</button>
+          <button class="quiz-opt">Warmup prevents AdamW from decaying one-dimensional bias weight tensors.</button>
+          <button class="quiz-opt">Random weights create noisy gradients that destabilize early steps.</button>
+          <button class="quiz-opt">PyTorch requires warmup steps before enabling cosine schedule clamping.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Nucleus (top_p) sampling keeps the smallest prefix of sorted tokens whose cumulative probability reaches p, so the candidate pool shrinks when the model is confident and widens when it is uncertain.">
+        <p class="quiz-prompt">2. How does <code>top_p</code> (nucleus) sampling differ from fixed <code>top_k</code> sampling when decoding the next token?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">It adapts candidate counts dynamically based on cumulative probability mass.</button>
+          <button class="quiz-opt">It always picks the single highest-scoring candidate token deterministically.</button>
+          <button class="quiz-opt">It rescales every raw model logit evenly before computing training loss.</button>
+          <button class="quiz-opt">It keeps an unchanging fixed count of top candidate tokens every step.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="3" data-explanation="Perplexity equals exp(cross-entropy loss) and represents the effective branching factor: a perplexity of 25.4 means the Base Model is effectively uncertain across roughly 25 likely next tokens.">
+        <p class="quiz-prompt">3. Your validation perplexity drops from <code>103.0</code> down to <code>25.4</code> during <strong>Pretraining</strong>. What does <code>25.4</code> mean intuitively?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">The Base Model memorized roughly twenty-five complete Bhajan texts.</button>
+          <button class="quiz-opt">The Base Model generates twenty-five Devanagari tokens per batch.</button>
+          <button class="quiz-opt">AdamW clipped twenty-five gradient norms across the entire epoch.</button>
+          <button class="quiz-opt">The Base Model chooses effectively among twenty-five likely tokens.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <p class="quiz-score"></p>
+    </section>
+
+    <section>
+      <h2>5. Primary Source &amp; Next Step</h2>
+      <p>
+        <strong>Recommended primary read:</strong> <a href="https://arxiv.org/abs/1904.09751">Holtzman et al. (ICLR 2020), <em>The Curious Case of Neural Text Degeneration</em></a> — the crispest explanation of why greedy decoding loops and how nucleus (<code>top_p</code>) sampling trims the unreliable probability tail.
+      </p>
+      <p>
+        <strong>Keep handy:</strong> <a href="../reference/pretraining-and-decoding-cheatsheet.html">Pretraining &amp; Decoding Cheat Sheet</a> · <a href="../RESOURCES.md">All verified primary sources</a>.
+      </p>
+      <div class="callout">
+        <div class="callout-title">Questions or stuck on a slider?</div>
+        Ask your teacher agent anytime — or use <code>/wait-what</code> on any term (AdamW, cosine decay, perplexity, or <code>top_p</code>) for a plain-language breakdown with concrete numbers.
+      </div>
+    </section>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const tokens = ["भ", "ज", "न", "।", "ळ"];
+      const rawLogits = [3.0, 2.2, 1.4, 0.2, -1.0];
+      const tempEl = document.getElementById("temp-slider");
+      const topkEl = document.getElementById("topk-slider");
+      const toppEl = document.getElementById("topp-slider");
+      const tempVal = document.getElementById("temp-val");
+      const topkVal = document.getElementById("topk-val");
+      const toppVal = document.getElementById("topp-val");
+      const barsEl = document.getElementById("decode-bars");
+      const noteEl = document.getElementById("decode-note");
+
+      function softmax(vals) {
+        const maxV = Math.max.apply(null, vals.filter(function (v) { return v !== -Infinity; }));
+        const exps = vals.map(function (v) { return v === -Infinity ? 0 : Math.exp(v - maxV); });
+        const sum = exps.reduce(function (a, b) { return a + b; }, 0);
+        return exps.map(function (e) { return sum > 0 ? e / sum : 0; });
+      }
+
+      function render() {
+        const T = Number(tempEl.value);
+        const k = Number(topkEl.value);
+        const p = Number(toppEl.value);
+        tempVal.textContent = T === 0 ? "0.00 (greedy)" : T.toFixed(2);
+        topkVal.textContent = k === 5 ? "5 (off)" : String(k);
+        toppVal.textContent = p >= 1.0 ? "1.00 (off)" : p.toFixed(2);
+
+        let probs;
+        let kept;
+        if (T === 0) {
+          probs = [1, 0, 0, 0, 0];
+          kept = [true, false, false, false, false];
+          noteEl.textContent = "Greedy mode (temperature = 0): always picks the single highest logit ('भ') with 100% probability.";
+        } else {
+          const scaled = rawLogits.map(function (v, idx) {
+            return idx < k ? (v - rawLogits[0]) / T : -Infinity;
+          });
+          const preProbs = softmax(scaled);
+          let cum = 0;
+          const masked = scaled.map(function (v, idx) {
+            if (v === -Infinity) return -Infinity;
+            const keep = idx === 0 || cum < p;
+            cum += preProbs[idx];
+            return keep ? v : -Infinity;
+          });
+          probs = softmax(masked);
+          kept = masked.map(function (v) { return v !== -Infinity; });
+          const activeCount = kept.filter(Boolean).length;
+          noteEl.textContent = "Active candidates: " + activeCount + " of 5 tokens survive top_k=" + k + " and top_p=" + p.toFixed(2) + " at temperature=" + T.toFixed(2) + ".";
+        }
+
+        barsEl.innerHTML = tokens.map(function (tok, idx) {
+          const pct = (probs[idx] * 100).toFixed(1);
+          const cutClass = kept[idx] ? "" : " cut";
+          const status = kept[idx] ? pct + "%" : "cut";
+          return '<div class="bar-row">' +
+            '<span><code>' + tok + '</code> (' + rawLogits[idx].toFixed(1) + ')</span>' +
+            '<div class="bar-track"><div class="bar-fill' + cutClass + '" style="width:' + pct + '%"></div></div>' +
+            '<code>' + status + '</code>' +
+          '</div>';
+        }).join("");
+      }
+
+      tempEl.addEventListener("input", render);
+      topkEl.addEventListener("input", render);
+      toppEl.addEventListener("input", render);
+      render();
+    })();
+  </script>
+</body>
+</html>

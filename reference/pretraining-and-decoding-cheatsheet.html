@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Pretraining Loop, Checkpoints &amp; Decoding Cheat Sheet</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Quick Reference</div>
+      <h1>Pretraining Loop, Checkpoints &amp; Decoding Cheat Sheet</h1>
+      <p class="subtitle">Compressed reference for <code>src/bhajan_gpt/pretraining.py</code> and <code>src/bhajan_gpt/generation.py</code>.</p>
+      <div class="meta-bar">
+        <span>Lesson: <a href="../lessons/0006-pretraining-loop-and-decoding-knobs.html">Lesson 06</a></span>
+        <span>Prev Reference: <a href="./gpt2-transformer-cheatsheet.html">GPT-2 Transformer Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Pretraining Step Checklist</h2>
+      <ol>
+        <li>Compute step learning rate via <code>cosine_lr(step, max_lr, min_lr, warmup_steps, total_steps)</code> and update optimizer param groups.</li>
+        <li>Clear gradients with <code>optimizer.zero_grad(set_to_none=True)</code>.</li>
+        <li>Forward batch <code>(x, y)</code> through <code>BhajanGPT</code> to get cross-entropy loss (ignoring <code>-100</code> masked tokens).</li>
+        <li>Run <code>loss.backward()</code>, then clip global norm with <code>clip_grad_norm_(model.parameters(), max_grad_norm)</code>.</li>
+        <li>Apply <code>optimizer.step()</code> (AdamW: weight decay on 2D+ tensors only, zero decay on 1D biases and LayerNorm).</li>
+        <li>Every <code>eval_interval</code> steps, evaluate validation loss and perplexity (<code>exp(val_loss)</code>) under <code>model.eval()</code> and <code>torch.no_grad()</code> without mutating RNG or training mode.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>2. Self-Describing Checkpoint Schema</h2>
+      <table>
+        <thead>
+          <tr><th>Key</th><th>Contents</th><th>Why it matters</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>step</code></td><td>Completed optimization step integer</td><td>Resumes cosine schedule and step counters accurately</td></tr>
+          <tr><td><code>model_config</code></td><td><code>GPTConfig</code> fields (incl. <strong>Model Preset</strong> &amp; <strong>Architecture Mode</strong>)</td><td>Reconstructs exact matching transformer blocks on load</td></tr>
+          <tr><td><code>model_state_dict</code></td><td>Model parameter tensors</td><td>Restores exact forward logits (with weight tying preserved)</td></tr>
+          <tr><td><code>optimizer_state_dict</code></td><td>AdamW momentum &amp; variance buffers</td><td>Avoids optimization shock when resuming mid-run</td></tr>
+          <tr><td><code>tokenizer</code></td><td>Serialized <code>CharTokenizer</code> or <code>BPETokenizer</code> payload</td><td>Reloads without external sidecar files; checked against <code>vocab_size</code></td></tr>
+          <tr><td><code>rng_state</code></td><td>CPU PyTorch RNG state tensor</td><td>Enables deterministic step-for-step resume parity</td></tr>
+        </tbody>
+      </table>
+      <p>Checkpoints use atomic <code>.tmp</code> + <code>os.replace</code> writes and pure tensors/dicts so <code>torch.load(..., weights_only=True)</code> works safely.</p>
+    </section>
+
+    <section>
+      <h2>3. Decoding Knobs Summary</h2>
+      <table>
+        <thead>
+          <tr><th>Knob</th><th>Effect</th><th>Typical starting value</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>greedy=True</code> / <code>temperature=0.0</code></td><td>Deterministic argmax every step</td><td>Sanity checks and reproducibility</td></tr>
+          <tr><td><code>temperature</code></td><td>Divides shifted logits before softmax; &lt;1 sharpens, &gt;1 flattens</td><td><code>0.7–0.9</code> for Bhajan verse sampling</td></tr>
+          <tr><td><code>top_k</code></td><td>Keeps only the exact top-<code>k</code> highest logits</td><td><code>20–40</code></td></tr>
+          <tr><td><code>top_p</code></td><td>Keeps smallest prefix whose cumulative probability reaches <code>p</code></td><td><code>0.90</code></td></tr>
+          <tr><td><code>stop_token_ids</code></td><td>Halts (and freezes rows when <code>B &gt; 1</code>) once emitted</td><td><code>&lt;|endoftext|&gt;</code></td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+</body>
+</html>

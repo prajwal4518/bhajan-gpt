@@ -26,6 +26,16 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Official PyTorch reference for Gaussian Error Linear Units. Use for: classic GPT-2 feed-forward MLP activation (Issue #6).
 - [PyTorch `torch.tril` Documentation](https://pytorch.org/docs/stable/generated/torch.tril.html)
   Official PyTorch reference for lower-triangular matrix masks. Use for: causal attention masking so tokens never attend to future positions (Issue #6).
+- [Paper: _Decoupled Weight Decay Regularization_ — Loshchilov & Hutter (ICLR 2019 / arXiv:1711.05101)](https://arxiv.org/abs/1711.05101)
+  Foundational paper introducing AdamW by decoupling weight decay from adaptive gradient scaling. Use for: understanding why AdamW generalizes better than L2-regularized Adam during **Pretraining** (Issue #7).
+- [Paper: _SGDR: Stochastic Gradient Descent with Warm Restarts_ — Loshchilov & Hutter (ICLR 2017 / arXiv:1608.03983)](https://arxiv.org/abs/1608.03983)
+  Introduces cosine annealing learning-rate decay schedules. Use for: warmup + cosine learning-rate scheduling in `pretraining.py` (Issue #7).
+- [PyTorch `torch.optim.AdamW` Documentation](https://pytorch.org/docs/stable/generated/torch.optim.AdamW.html)
+  Official PyTorch reference for decoupled weight decay AdamW optimization. Use for: parameter-group optimizer construction and checkpoint state persistence (Issue #7).
+- [PyTorch `torch.nn.utils.clip_grad_norm_` Documentation](https://pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html)
+  Official PyTorch reference for global gradient norm clipping. Use for: stabilizing **Pretraining** against noisy gradient spikes (Issue #7).
+- [Paper: _The Curious Case of Neural Text Degeneration_ — Holtzman et al. (ICLR 2020 / arXiv:1904.09751)](https://arxiv.org/abs/1904.09751)
+  Demonstrates why likelihood-maximizing greedy decoding loops and introduces nucleus (`top_p`) sampling. Use for: autoregressive decoding knobs in `generation.py` (Issue #7).
 
 ## Gaps
 
