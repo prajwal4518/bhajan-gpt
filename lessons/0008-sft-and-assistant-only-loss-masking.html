@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 08: Supervised Fine-Tuning (SFT) &amp; Assistant-Only Loss Masking</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+  <style>
+    .tok-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 0.45rem; margin: 0.7rem 0; }
+    .tok-card { border: 1px solid #d5cebd; border-radius: 4px; padding: 0.5rem; font-size: 0.84rem; background: #faf7ef; }
+    .tok-card.learn { border-color: #2c5e7a; background: #eef5f9; }
+    .tok-card.masked { border-color: #c9c2b2; background: #f2efe7; opacity: 0.82; }
+    .tok-badge { display: inline-block; font-size: 0.72rem; font-weight: 700; padding: 1px 6px; border-radius: 3px; margin-top: 0.35rem; }
+    .tok-badge.learn { background: #2c5e7a; color: #fff; }
+    .tok-badge.masked { background: #a89f8c; color: #fff; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 08 (Issue #9)</div>
+      <h1>Supervised Fine-Tuning (SFT): Turning a Base Model Into a Chat Model</h1>
+      <p class="subtitle">How Stage 2 <strong>Supervised Fine-Tuning (SFT)</strong> teaches our <strong>Base Model</strong> to answer user prompts and stop at <code>&lt;|end|&gt;</code> using assistant-only <code>-100</code> loss masking — and where a ~5M-parameter <strong>Chat Model</strong> hits its honest limits.</p>
+      <div class="meta-bar">
+        <span>~5 min read + interactive mask inspector + recall check</span>
+        <span>Prev: <a href="./0007-gpu-mixed-precision-and-loss-curves.html">Lesson 07</a></span>
+        <span>Reference: <a href="../reference/sft-and-chat-model-cheatsheet.html">SFT &amp; Chat Model Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Base Model vs. Chat Model: Same Weights, New Job</h2>
+      <p>
+        In Stage 1 (<strong>Pretraining</strong>), our <strong>Base Model</strong> learned one skill: continue whatever Devanagari text comes next. Give it a prompt like <code>एकतेचा मंत्र</code> and it simply rambles on like an autocomplete engine.
+      </p>
+      <p>
+        In Stage 2 (<strong>Supervised Fine-Tuning (SFT)</strong>; see <a href="https://arxiv.org/abs/2203.02155">Ouyang et al., 2022 — InstructGPT</a>), we load that <strong>Base Model</strong> checkpoint, lower the learning rate (e.g., <code>3e-4</code>), and train on formatted <strong>Conversation Examples</strong> wrapped in our reserved turn tokens:
+      </p>
+      <pre><code>&lt;|user|&gt; एकतेचा मंत्र &lt;|assistant|&gt; जागा हो मानवा &lt;|end|&gt;</code></pre>
+      <div class="callout">
+        <div class="callout-title">Key Mental Model: Read Everything, Grade Only the Answer</div>
+        Causal self-attention still reads every user prompt token so the <strong>Chat Model</strong> knows <em>what</em> was asked. What changes is the <strong>loss mask</strong>: we pass <code>-100</code> (PyTorch's <a href="https://pytorch.org/docs/stable/generated/torch.nn.functional.cross_entropy.html"><code>ignore_index</code></a>) for every user prompt target so gradient updates only grade the assistant's reply and its <code>&lt;|end|&gt;</code> stop token.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Interactive: Inspect the Exact Shifted <code>-100</code> Loss Mask</h2>
+      <p>
+        Consider a concrete 6-slot <strong>Conversation Example</strong> (<code>prompt = ["u1", "u2"]</code>, <code>reply = ["a1", "a2"]</code>). Toggle between our real <strong>SFT</strong> mask and an unmasked loop to see which slots get graded:
+      </p>
+      <div class="widget" id="sft-mask-widget">
+        <div class="widget-controls">
+          <button class="btn active" data-mode="masked">Assistant-Only SFT Mask (-100)</button>
+          <button class="btn" data-mode="unmasked">Unmasked (Grades User Prompt)</button>
+        </div>
+        <div class="tok-grid" id="sft-tok-grid"></div>
+        <p id="sft-mask-note" style="font-size:0.88rem;color:#3d382e;"></p>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. What a ~5M-Parameter Chat Model Can — and Cannot — Do</h2>
+      <p>
+        Seeing these limits empirically is the core insight behind our two-track architecture (<code>ADR-0001</code>):
+      </p>
+      <table>
+        <thead>
+          <tr><th>Capability</th><th>~4.5M From-Scratch Chat Model (SFT)</th><th>Track 2: Grounded Q&amp;A (Issue #11)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Turn format &amp; clean <code>&lt;|end|&gt;</code> stopping</td><td><strong>Yes</strong> — learns turn boundaries quickly</td><td>Not needed (retrieval pipeline)</td></tr>
+          <tr><td>Devotional Marathi/Hindi tone &amp; rhythm</td><td><strong>Yes</strong> — mirrors <strong>Bhajan</strong> style</td><td>Quotes verbatim <strong>Bhajan</strong> excerpts</td></tr>
+          <tr><td>Exact canonical source IDs &amp; URLs</td><td><strong>No</strong> — hallucinates IDs/URLs</td><td><strong>Yes</strong> — verifiable <strong>Citations</strong></td></tr>
+          <tr><td>Thematic &amp; poetic-meaning explanations</td><td><strong>No</strong> — too few parameters &amp; tokens</td><td><strong>Yes</strong> — grounded retrieval + honest abstention</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section data-quiz="lesson-08">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback appears under each question.</p>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Setting target_ids to -100 on user prompt slots tells PyTorch cross_entropy to ignore those positions when computing loss, while attention still reads the user prompt inputs.">
+        <p class="quiz-prompt">1. In Stage 2 <strong>Supervised Fine-Tuning (SFT)</strong>, why do we set <code>target_ids</code> on user prompt positions to <code>-100</code> (<code>ignore_index</code>)?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Masking prevents attention heads from reading any user prompt token IDs.</button>
+          <button class="quiz-opt">Masking deletes every user prompt token before running model forward passes.</button>
+          <button class="quiz-opt">Masking applies loss only to assistant replies and end-of-turn stop tokens.</button>
+          <button class="quiz-opt">Masking replaces AdamW weight updates with greedy decoding during every step.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Because targets are shifted right by one token, the slot whose input is &lt;|assistant|&gt; predicts the very first reply token a1 — making it the first unmasked target slot.">
+        <p class="quiz-prompt">2. Which exact input position carries the very first unmasked (<code>True</code>) loss target in <code>&lt;|user|&gt; u1 u2 &lt;|assistant|&gt; a1 a2 &lt;|end|&gt;</code>?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">The assistant marker slot predicting the first reply token a1.</button>
+          <button class="quiz-opt">The opening user marker slot predicting first prompt token u1.</button>
+          <button class="quiz-opt">The first reply token slot predicting second reply token a2.</button>
+          <button class="quiz-opt">The last prompt token slot predicting the assistant marker token.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="1" data-explanation="SFT teaches format and style on top of a Base Model, but a ~4.5M-parameter from-scratch model cannot store exact canonical source URLs or deep factual knowledge without hallucinating.">
+        <p class="quiz-prompt">3. Why does Bhajan-GPT pair our ~4.5M-parameter <strong>Chat Model</strong> with a separate <strong>Grounded Q&amp;A</strong> track instead of using <strong>SFT</strong> alone for factual <strong>Citations</strong>?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Stage two SFT disables attention masks across all Marathi token sequences.</button>
+          <button class="quiz-opt">Small from-scratch models cannot reliably recall exact URLs or factual prose.</button>
+          <button class="quiz-opt">Ignore index masking strips every Devanagari token from saved checkpoints.</button>
+          <button class="quiz-opt">PyTorch checkpoints refuse to reload Chat Model weights on CPU hardware.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <p class="quiz-score"></p>
+    </section>
+
+    <section>
+      <h2>5. Primary Source &amp; Next Step</h2>
+      <p>
+        <strong>Recommended primary read:</strong> <a href="https://arxiv.org/abs/2203.02155">Ouyang et al. (NeurIPS 2022), <em>Training language models to follow instructions with human feedback</em> (InstructGPT)</a> — Section 3 explains why Stage 2 <strong>SFT</strong> on prompt/demonstration pairs transforms next-token prediction into instruction-following.
+      </p>
+      <p>
+        <strong>Keep handy:</strong> <a href="../reference/sft-and-chat-model-cheatsheet.html">SFT &amp; Chat Model Cheat Sheet</a> · <a href="../RESOURCES.md">All verified primary sources</a>.
+      </p>
+      <div class="callout">
+        <div class="callout-title">Questions about SFT loss masking or Base vs. Chat behavior?</div>
+        Ask your teacher agent anytime — or run <code>/wait-what</code> on any term (<code>ignore_index=-100</code>, turn tokens, or <code>chat_reply</code>).
+      </div>
+    </section>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const slots = [
+        { idx: 0, inp: "<|user|>", raw: "u1", assistant: false },
+        { idx: 1, inp: "u1", raw: "u2", assistant: false },
+        { idx: 2, inp: "u2", raw: "<|assistant|>", assistant: false },
+        { idx: 3, inp: "<|assistant|>", raw: "a1", assistant: true },
+        { idx: 4, inp: "a1", raw: "a2", assistant: true },
+        { idx: 5, inp: "a2", raw: "<|end|>", assistant: true }
+      ];
+
+      const gridEl = document.getElementById("sft-tok-grid");
+      const noteEl = document.getElementById("sft-mask-note");
+      const buttons = document.querySelectorAll("#sft-mask-widget .btn");
+
+      function escapeHtml(str) {
+        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function render(mode) {
+        const useMask = mode === "masked";
+        gridEl.innerHTML = slots.map(function (s) {
+          const active = useMask ? s.assistant : true;
+          const targetLabel = active ? s.raw : "-100";
+          const cls = active ? "learn" : "masked";
+          const badge = active ? "LEARN" : "MASKED";
+          return '<div class="tok-card ' + cls + '">' +
+            '<div><strong>slot ' + s.idx + '</strong></div>' +
+            '<div>in: <code>' + escapeHtml(s.inp) + '</code></div>' +
+            '<div>target: <code>' + escapeHtml(targetLabel) + '</code></div>' +
+            '<span class="tok-badge ' + cls + '">' + badge + '</span>' +
+          '</div>';
+        }).join("");
+
+        noteEl.textContent = useMask
+          ? "Assistant-only SFT: slots 0–2 have target=-100 (ignored by cross-entropy). Only slots 3–5 (predicting a1, a2, and <|end|>) drive gradient updates."
+          : "Unmasked: slots 0–2 waste capacity forcing the Chat Model to memorize user questions instead of focusing gradients exclusively on assistant replies.";
+
+        buttons.forEach(function (b) {
+          b.classList.toggle("active", b.dataset.mode === mode);
+        });
+      }
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener("click", function () { render(btn.dataset.mode); });
+      });
+      render("masked");
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Stage 2 SFT &amp; Chat Model Cheat Sheet</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Quick Reference</div>
+      <h1>Stage 2 SFT &amp; Chat Model Cheat Sheet</h1>
+      <p class="subtitle">Compressed reference for <code>src/bhajan_gpt/sft.py</code> — formatting, assistant-only <code>-100</code> masking, <strong>SFT</strong>, and chat decoding.</p>
+      <div class="meta-bar">
+        <span>Lesson: <a href="../lessons/0008-sft-and-assistant-only-loss-masking.html">Lesson 08</a></span>
+        <span>Prev Reference: <a href="./gpu-pretraining-cheatsheet.html">GPU Pretraining Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Turn Format &amp; Mask Alignment</h2>
+      <pre><code>tokens = [&lt;|user|&gt;, ...prompt..., &lt;|assistant|&gt;, ...reply..., &lt;|end|&gt;]
+input_ids  = tokens[:-1]
+target_ids = [-100] * (len(prefix) - 1) + reply_ids + [&lt;|end|&gt;]</code></pre>
+      <ul>
+        <li><code>first_active = len(prefix) - 1</code> is the <code>&lt;|assistant|&gt;</code> input slot predicting the first reply token.</li>
+        <li>Batch padding fills extra <code>input_ids</code> with <code>&lt;|end|&gt;</code> and extra <code>target_ids</code> with <code>-100</code> so pad tokens contribute zero loss.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>2. Public API Summary (<code>bhajan_gpt.sft</code>)</h2>
+      <table>
+        <thead>
+          <tr><th>Symbol</th><th>Purpose</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>build_conversation_examples(bhajans)</code></td><td>Derives Devanagari prompt/reply pairs from normalized <strong>Bhajans</strong></td></tr>
+          <tr><td><code>encode_conversation(ex, tok, context_length=T)</code></td><td>Produces <code>(input_ids, target_ids, loss_mask)</code> with <code>-100</code> on prompt/header</td></tr>
+          <tr><td><code>sft_from_base_checkpoint(...)</code></td><td>Loads a <strong>Base Model</strong> checkpoint, runs SFT, and saves a <strong>Chat Model</strong> checkpoint</td></tr>
+          <tr><td><code>chat_reply(model, tok, prompt, ...)</code></td><td>Decodes turn-formatted replies stopping cleanly at <code>&lt;|end|&gt;</code></td></tr>
+          <tr><td><code>compare_base_and_chat(...)</code></td><td>Returns side-by-side <strong>Base Model</strong> vs. <strong>Chat Model</strong> outputs on identical prompts</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>3. CLI Usage (Local CPU or Colab T4)</h2>
+      <pre><code>uv run python -m bhajan_gpt.sft \
+  --base-checkpoint checkpoints/bhajan_gpu_bpe2048.pt \
+  --corpus data/processed/bhajans.jsonl \
+  --chat-checkpoint checkpoints/bhajan_chat_bpe2048.pt \
+  --steps 200 --batch-size 8 --max-lr 3e-4 --min-lr 3e-5 \
+  --device auto --precision auto</code></pre>
+    </section>
+  </main>
+</body>
+</html>

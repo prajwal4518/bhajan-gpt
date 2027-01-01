@@ -42,6 +42,8 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Official PyTorch reference for `torch.amp.autocast` and `torch.amp.GradScaler`. Use for: device-agnostic mixed-precision **Pretraining** in `pretraining.py` (Issue #8).
 - [PyTorch Automatic Mixed Precision Examples](https://pytorch.org/docs/stable/notes/amp_examples.html)
   Official PyTorch recipes for `GradScaler`, unscaling before `clip_grad_norm_`, and checkpointing scaler state. Use for: implementing and resuming CUDA `fp16` **Pretraining** cleanly (Issue #8).
+- [Paper: _Training language models to follow instructions with human feedback_ — Ouyang et al. (NeurIPS 2022 / arXiv:2203.02155)](https://arxiv.org/abs/2203.02155)
+  Foundational InstructGPT paper detailing Stage 2 **Supervised Fine-Tuning (SFT)** on prompt/demonstration pairs to adapt a **Base Model** into a turn-following **Chat Model**. Use for: **SFT** formatting, assistant-only loss masking, and small-model boundary analysis (Issue #9).
 
 ## Gaps
 
