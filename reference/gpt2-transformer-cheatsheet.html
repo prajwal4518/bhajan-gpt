@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: Classic GPT-2 Transformer &amp; Tensor Shapes</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Reference Sheet</div>
+      <h1>Classic GPT-2 Base Model &amp; Tensor Shapes</h1>
+      <p class="subtitle">Quick printable reference for Issue #6 (ADR-0004): exact tensor shapes, causal attention formula, Pre-LayerNorm residuals, and Model Presets.</p>
+      <div class="meta-bar">
+        <span>Back to <a href="../lessons/0004-gpt2-embeddings-attention-and-blocks.html">Lesson 04</a></span>
+        <span>Prev: <a href="./bpe-tokenizer-cheatsheet.html">BPE Tokenizer Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <h2>1. Forward Pass Tensor Shape Table</h2>
+    <p>Notation: <code>B</code> = batch size, <code>T</code> = sequence length (<code>≤ context_length</code>), <code>C</code> = embedding dimension (<code>d_model</code>), <code>H</code> = attention heads, <code>d<sub>k</sub> = C / H</code>, <code>V</code> = vocab size.</p>
+    <table>
+      <thead>
+        <tr><th>Stage</th><th>Operation</th><th>Output Shape</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Input IDs</td><td>Sliding <strong>Context Window</strong> batch</td><td><code>(B, T)</code></td></tr>
+        <tr><td>Embeddings</td><td><code>tok_emb(x) + pos_emb(0..T-1)</code></td><td><code>(B, T, C)</code></td></tr>
+        <tr><td>Q, K, V Projection</td><td>Linear <code>C → 3C</code>, reshape &amp; transpose heads</td><td><code>Q, K, V: (B, H, T, d<sub>k</sub>)</code></td></tr>
+        <tr><td>Attention Scores</td><td><code>(Q @ K<sup>T</sup>) / √d<sub>k</sub></code> + causal <code>-∞</code> mask (<code>torch.tril</code>)</td><td><code>(B, H, T, T)</code></td></tr>
+        <tr><td>Attention Output</td><td><code>softmax(scores) @ V</code> → concat heads → Linear <code>C → C</code></td><td><code>(B, T, C)</code></td></tr>
+        <tr><td>Pre-LN Residual (Attn)</td><td><code>x = x + attn(ln1(x))</code></td><td><code>(B, T, C)</code></td></tr>
+        <tr><td>Pre-LN Residual (MLP)</td><td><code>x = x + proj(GELU(fc(ln2(x))))</code> (<code>C → 4C → C</code>)</td><td><code>(B, T, C)</code></td></tr>
+        <tr><td>Final LN + Weight-Tied Head</td><td><code>ln_f(x)</code> → Linear <code>C → V</code> (tied to <code>tok_emb.weight</code>)</td><td><code>(B, T, V)</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2>2. Named Model Presets (Classic GPT-2 Mode)</h2>
+    <table>
+      <thead>
+        <tr><th>Model Preset</th><th>Context (T)</th><th>Layers (L)</th><th>Heads (H)</th><th>Embed (C)</th><th>Target Hardware</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><code>tiny-cpu</code></td><td>64</td><td>2</td><td>4</td><td>64</td><td>Local Intel i5 CPU (~235K params at V=2048, fast tests)</td></tr>
+        <tr><td><code>bhajan-gpu</code></td><td>256</td><td>5</td><td>4</td><td>256</td><td>Google Colab T4 GPU (~4.54M params at V=2048)</td></tr>
+      </tbody>
+    </table>
+
+    <h2>3. Key Invariants to Verify in Tests</h2>
+    <ul>
+      <li><strong>Strict causal invariance:</strong> Changing token <code>x[:, k]</code> must leave logits at every earlier position <code>0 .. k-1</code> bit-for-bit (or within float tolerance) unchanged.</li>
+      <li><strong>Weight tying:</strong> <code>lm_head.weight is tok_emb.weight</code> — shares one <code>(V, C)</code> parameter matrix between input lookup and output projection.</li>
+      <li><strong>Shared contract:</strong> Same <code>forward(token_ids, targets=None) → (logits, loss)</code> interface as <code>BigramLanguageModel</code>.</li>
+    </ul>
+  </main>
+</body>
+</html>

@@ -1,0 +1,462 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 05: Visual Graph of (B, T) → (B, T, C) → (B, T, V)</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+  <style>
+    .svg-wrap {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.75rem;
+      overflow-x: auto;
+      margin-bottom: 1rem;
+    }
+    .graph-node { cursor: pointer; transition: opacity 0.15s; }
+    .graph-node:hover rect { stroke: var(--accent); stroke-width: 2.2; }
+    .graph-node.selected rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 2.5; }
+    .controls-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+      gap: 0.65rem;
+      margin-bottom: 1rem;
+      font-family: var(--sans);
+      font-size: 0.84rem;
+    }
+    .ctrl-box {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 0.45rem 0.6rem;
+    }
+    .ctrl-box label { display: flex; justify-content: space-between; font-weight: 600; margin-bottom: 0.25rem; }
+    .ctrl-box input[type=range], .ctrl-box select { width: 100%; }
+    .tensor-stage {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1rem;
+    }
+    .batch-stack {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin: 0.75rem 0;
+    }
+    .slice-card {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.6rem 0.75rem;
+      background: var(--bg);
+      min-width: 220px;
+      flex: 1;
+    }
+    .slice-title {
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 0.45rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .mat-row {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      margin-bottom: 0.28rem;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+    }
+    .row-lbl {
+      width: 48px;
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .cell {
+      padding: 0.2rem 0.35rem;
+      border-radius: 3px;
+      border: 1px solid var(--border);
+      background: #fff;
+      text-align: center;
+      min-width: 30px;
+    }
+    .cell.tok { background: #eef4fb; border-color: #6b9ac4; color: #1b4965; font-weight: 600; }
+    .cell.emb { background: #fdf3e7; border-color: #d9822b; color: #7a4100; }
+    .cell.h0 { background: #e6f4ec; border-color: #1e6b43; color: #145333; }
+    .cell.h1 { background: #f3e8ff; border-color: #7c3aed; color: #4c1d95; }
+    .cell.h2 { background: #fef3c7; border-color: #b45309; color: #78350f; }
+    .cell.h3 { background: #fce7f3; border-color: #be185d; color: #831843; }
+    .cell.logit { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+    .cell.best { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); font-weight: 700; }
+    .stat-pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0.2rem 0.5rem;
+      margin-right: 0.45rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 05 (Visual Supplement for Issue #6)</div>
+      <h1>Visual Graph: Watching Tensors Flow <code>(B, T) → (B, T, C) → (B, T, V)</code></h1>
+      <p class="subtitle">Click any stage in the pipeline graph and adjust <code>B</code>, <code>T</code>, <code>C</code>, <code>H</code>, and <code>V</code> to see the exact 2D &amp; 3D grids of numbers flowing through our GPT-2 <strong>Base Model</strong>.</p>
+      <div class="meta-bar">
+        <span>~4 min interactive walkthrough + recall check</span>
+        <span>Prev: <a href="./0004-gpt2-embeddings-attention-and-blocks.html">Lesson 04</a></span>
+        <span>Reference: <a href="../reference/gpt2-transformer-cheatsheet.html">GPT-2 Transformer Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Interactive Tensor-Flow Graph</h2>
+      <p>
+        Click any box in the graph below to inspect what the tensor actually looks like at that exact moment. Slide <code>B</code>, <code>T</code>, <code>C</code>, <code>H</code>, or <code>V</code> to see which downstream shapes change — and which stay untouched!
+      </p>
+
+      <div class="widget">
+        <div class="widget-controls">
+          <button class="btn active" id="preset-toy">Toy Example (B=2, T=4, C=4, H=2, V=6)</button>
+          <button class="btn" id="preset-tiny">tiny-cpu Preset (B=2, T=64, C=64, H=4, V=53)</button>
+          <button class="btn" id="preset-bpe">bhajan-gpu + BPE (B=4, T=256, C=256, H=4, V=2048)</button>
+        </div>
+
+        <div class="controls-row">
+          <div class="ctrl-box">
+            <label><span>B (Batch)</span><code id="lbl-b">2</code></label>
+            <input type="range" id="in-b" min="1" max="4" value="2" />
+          </div>
+          <div class="ctrl-box">
+            <label><span>T (Tokens)</span><code id="lbl-t">4</code></label>
+            <select id="in-t">
+              <option value="4" selected>4</option>
+              <option value="8">8</option>
+              <option value="64">64</option>
+              <option value="256">256</option>
+            </select>
+          </div>
+          <div class="ctrl-box">
+            <label><span>C (Embed)</span><code id="lbl-c">4</code></label>
+            <select id="in-c">
+              <option value="4" selected>4</option>
+              <option value="8">8</option>
+              <option value="64">64</option>
+              <option value="256">256</option>
+            </select>
+          </div>
+          <div class="ctrl-box">
+            <label><span>H (Heads)</span><code id="lbl-h">2</code></label>
+            <select id="in-h">
+              <option value="1">1</option>
+              <option value="2" selected>2</option>
+              <option value="4">4</option>
+              <option value="6">6</option>
+            </select>
+          </div>
+          <div class="ctrl-box">
+            <label><span>V (Vocab)</span><code id="lbl-v">6</code></label>
+            <select id="in-v">
+              <option value="6" selected>6 (toy)</option>
+              <option value="53">53 (char)</option>
+              <option value="2048">2048 (BPE)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="svg-wrap">
+          <svg id="flow-svg" viewBox="0 0 740 128" width="100%" height="128" role="img" aria-label="GPT-2 tensor shape pipeline graph">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#595852" />
+              </marker>
+            </defs>
+
+            <line x1="126" y1="64" x2="152" y2="64" stroke="#595852" stroke-width="1.8" marker-end="url(#arrow)" />
+            <line x1="274" y1="64" x2="300" y2="64" stroke="#595852" stroke-width="1.8" marker-end="url(#arrow)" />
+            <line x1="434" y1="64" x2="460" y2="64" stroke="#595852" stroke-width="1.8" marker-end="url(#arrow)" />
+            <line x1="582" y1="64" x2="608" y2="64" stroke="#595852" stroke-width="1.8" marker-end="url(#arrow)" />
+
+            <g class="graph-node selected" data-stage="0">
+              <rect x="8" y="22" width="118" height="84" rx="7" fill="#fffff8" stroke="#dddad0" stroke-width="1.6" />
+              <text x="67" y="46" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="700" fill="#9c3d1a">1. INPUT IDs</text>
+              <text x="67" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#1a1a18" id="svg-s0">(2, 4)</text>
+              <text x="67" y="90" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#595852">(B, T)</text>
+            </g>
+
+            <g class="graph-node" data-stage="1">
+              <rect x="156" y="22" width="118" height="84" rx="7" fill="#fffff8" stroke="#dddad0" stroke-width="1.6" />
+              <text x="215" y="46" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="700" fill="#9c3d1a">2. EMBED</text>
+              <text x="215" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#1a1a18" id="svg-s1">(2, 4, 4)</text>
+              <text x="215" y="90" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#595852">(B, T, C)</text>
+            </g>
+
+            <g class="graph-node" data-stage="2">
+              <rect x="304" y="22" width="130" height="84" rx="7" fill="#fffff8" stroke="#dddad0" stroke-width="1.6" />
+              <text x="369" y="46" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="700" fill="#9c3d1a">3. MULTI-HEAD</text>
+              <text x="369" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12.5" font-weight="700" fill="#1a1a18" id="svg-s2">(2, 2, 4, 2)</text>
+              <text x="369" y="90" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#595852">(B, H, T, d_k)</text>
+            </g>
+
+            <g class="graph-node" data-stage="3">
+              <rect x="464" y="22" width="118" height="84" rx="7" fill="#fffff8" stroke="#dddad0" stroke-width="1.6" />
+              <text x="523" y="46" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="700" fill="#9c3d1a">4. BLOCK OUT</text>
+              <text x="523" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#1a1a18" id="svg-s3">(2, 4, 4)</text>
+              <text x="523" y="90" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#595852">(B, T, C)</text>
+            </g>
+
+            <g class="graph-node" data-stage="4">
+              <rect x="612" y="22" width="120" height="84" rx="7" fill="#fffff8" stroke="#dddad0" stroke-width="1.6" />
+              <text x="672" y="46" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11" font-weight="700" fill="#9c3d1a">5. LOGITS</text>
+              <text x="672" y="69" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#1a1a18" id="svg-s4">(2, 4, 6)</text>
+              <text x="672" y="90" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#595852">(B, T, V)</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="tensor-stage" id="tensor-stage"></div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">The Big Pattern to Notice</div>
+        <code>B</code> and <code>T</code> travel unchanged from start to finish! Only the <strong>last dimension</strong> changes:
+        <strong>none</strong> (raw token ID) → <strong><code>C</code></strong> (dense meaning vector inside the blocks, temporarily split into <code>H × d<sub>k</sub></code> during attention) → <strong><code>V</code></strong> (next-token logits at the output head).
+      </div>
+    </section>
+
+    <section data-quiz="lesson-05">
+      <h2>2. Recall Check (Trace Shapes From Memory)</h2>
+      <p>Use the visual model you just built — answer from memory before clicking.</p>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Multi-head attention splits C=64 across H=4 heads (d_k = 64/4 = 16) and transposes to (B, H, T, d_k) = (4, 4, 64, 16) so each head computes T×T attention in parallel.">
+        <p class="quiz-prompt">1. Your <code>tiny-cpu</code> <strong>Base Model</strong> gets <code>B = 4</code> snippets of <code>T = 64</code> tokens, with <code>C = 64</code> and <code>H = 4</code> heads. What is the shape of <code>Q</code> inside multi-head attention?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">(4, 64, 64, 4) putting heads last.</button>
+          <button class="quiz-opt">(4, 64, 16, 4) keeping time first.</button>
+          <button class="quiz-opt">(4, 4, 64, 16) with width sixteen.</button>
+          <button class="quiz-opt">(64, 4, 4, 16) putting batch last.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Every Transformer block maps (B, T, C) -> (B, T, C) so residual connections (x = x + subblock(ln(x))) can add tensors of the exact same shape and stack N layers cleanly.">
+        <p class="quiz-prompt">2. Inside a GPT-2 Transformer block (<code>x = x + attn(ln1(x))</code>), how does the tensor shape change from the block's input to its output?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">It stays (B,T,C) so residual adds match.</button>
+          <button class="quiz-opt">It expands to (B,T,4C) after each block.</button>
+          <button class="quiz-opt">It shrinks to (B,1,C) keeping last step.</button>
+          <button class="quiz-opt">It projects to (B,T,V) inside each layer.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="1" data-explanation="B, T, C, and H are unchanged; only the vocabulary size V changes from 53 to 2048, which changes the final language-modeling head output from (2, 64, 53) to (2, 64, 2048).">
+        <p class="quiz-prompt">3. You swap your <strong>Tokenizer</strong> from <code>CharTokenizer</code> (<code>V = 53</code>) to <code>BPETokenizer</code> (<code>V = 2048</code>), keeping <code>B = 2</code>, <code>T = 64</code>, <code>C = 64</code>. Which tensor shape changes?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Only the input sequences become (2,2048).</button>
+          <button class="quiz-opt">Only the output logits become (2,64,2048).</button>
+          <button class="quiz-opt">Only the hidden blocks become (2,64,2048).</button>
+          <button class="quiz-opt">Only the attention heads become (2,2048,64).</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-score"></div>
+    </section>
+
+    <footer class="lesson-footer">
+      <p>
+        <strong>Primary references:</strong>
+        <a href="https://arxiv.org/abs/1706.03762">Vaswani et al. (2017) — Attention Is All You Need</a> ·
+        <a href="../reference/gpt2-transformer-cheatsheet.html">GPT-2 Transformer Cheat Sheet</a> ·
+        <a href="./0004-gpt2-embeddings-attention-and-blocks.html">Lesson 04</a>.
+      </p>
+      <p>
+        <strong>Still fuzzy on any box?</strong> Ask your teacher agent directly (or run <code>/wait-what</code>) — once this clicks, we are ready to confirm the Issue #6 seam and start <code>/tdd</code>!
+      </p>
+    </footer>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const inB = document.getElementById('in-b');
+      const inT = document.getElementById('in-t');
+      const inC = document.getElementById('in-c');
+      const inH = document.getElementById('in-h');
+      const inV = document.getElementById('in-v');
+      const stageEl = document.getElementById('tensor-stage');
+      const nodes = document.querySelectorAll('.graph-node');
+      let activeStage = 0;
+
+      const sampleWords = ['जागा', 'हो', 'मानवा', '।', 'भजन', 'गाऊ', 'प्रेम', '॥'];
+      const sampleIds = [
+        [4, 2, 3, 5, 1, 2, 4, 5],
+        [1, 4, 2, 3, 5, 4, 2, 1],
+        [3, 1, 4, 2, 5, 1, 3, 2],
+        [2, 5, 1, 4, 3, 2, 1, 4]
+      ];
+
+      function validHeads(C, H) {
+        if (C % H === 0) return H;
+        for (const cand of [6, 4, 2, 1]) {
+          if (C % cand === 0) return cand;
+        }
+        return 1;
+      }
+
+      function render() {
+        const B = Number(inB.value);
+        const T = Number(inT.value);
+        const C = Number(inC.value);
+        let H = validHeads(C, Number(inH.value));
+        inH.value = String(H);
+        const dk = C / H;
+        const V = Number(inV.value);
+
+        document.getElementById('lbl-b').textContent = B;
+        document.getElementById('lbl-t').textContent = T;
+        document.getElementById('lbl-c').textContent = C;
+        document.getElementById('lbl-h').textContent = H;
+        document.getElementById('lbl-v').textContent = V;
+
+        document.getElementById('svg-s0').textContent = '(' + B + ', ' + T + ')';
+        document.getElementById('svg-s1').textContent = '(' + B + ', ' + T + ', ' + C + ')';
+        document.getElementById('svg-s2').textContent = '(' + B + ', ' + H + ', ' + T + ', ' + dk + ')';
+        document.getElementById('svg-s3').textContent = '(' + B + ', ' + T + ', ' + C + ')';
+        document.getElementById('svg-s4').textContent = '(' + B + ', ' + T + ', ' + V + ')';
+
+        nodes.forEach(function (n) {
+          n.classList.toggle('selected', Number(n.dataset.stage) === activeStage);
+        });
+
+        const showB = Math.min(B, 2);
+        const showT = Math.min(T, 4);
+        const showC = Math.min(C, 6);
+        const showV = Math.min(V, 6);
+        const moreB = B > showB ? ' (showing 2 of ' + B + ' batch items)' : '';
+        const moreT = T > showT ? ' · …' + (T - showT) + ' more tokens' : '';
+
+        if (activeStage === 0) {
+          let html = '<div><span class="stat-pill">Shape: (' + B + ', ' + T + ')</span>' +
+            '<span class="stat-pill">Total integers: ' + (B * T).toLocaleString() + '</span></div>' +
+            '<p style="margin:0.5rem 0;font-size:0.9rem;"><strong>2D table of integer token IDs</strong> — ' + B + ' parallel Bhajan snippets, each ' + T + ' tokens long' + moreB + ':</p>' +
+            '<div class="batch-stack">';
+          for (let b = 0; b < showB; b++) {
+            html += '<div class="slice-card"><div class="slice-title">Batch item b=' + b + ' (1D list of length T=' + T + ')</div><div class="mat-row">';
+            for (let t = 0; t < showT; t++) {
+              html += '<span class="cell tok">' + sampleIds[b][t] + '<br><small>' + sampleWords[t] + '</small></span>';
+            }
+            if (T > showT) html += '<span class="cell">… (' + T + ')</span>';
+            html += '</div></div>';
+          }
+          html += '</div>';
+          stageEl.innerHTML = html;
+        } else if (activeStage === 1 || activeStage === 3) {
+          const isBlockOut = activeStage === 3;
+          let html = '<div><span class="stat-pill">Shape: (' + B + ', ' + T + ', ' + C + ')</span>' +
+            '<span class="stat-pill">Total floats: ' + (B * T * C).toLocaleString() + '</span></div>' +
+            '<p style="margin:0.5rem 0;font-size:0.9rem;"><strong>' +
+            (isBlockOut ? '3D box after Attention + Residual + GELU MLP' : '3D box after tok_emb(x) + pos_emb(0..T-1)') +
+            '</strong> — each token ID is now a horizontal vector of <code>C=' + C + '</code> floats' + moreB + ':</p>' +
+            '<div class="batch-stack">';
+          for (let b = 0; b < showB; b++) {
+            html += '<div class="slice-card"><div class="slice-title">Batch b=' + b + ' — ' + T + ' × ' + C + ' matrix</div>';
+            for (let t = 0; t < showT; t++) {
+              html += '<div class="mat-row"><span class="row-lbl">t=' + t + ' ' + sampleWords[t] + '</span>';
+              for (let c = 0; c < showC; c++) {
+                const val = ((b * 0.3 + t * 0.2 - c * 0.17 + (isBlockOut ? 0.25 : 0)) % 0.9).toFixed(2);
+                html += '<span class="cell emb">' + val + '</span>';
+              }
+              if (C > showC) html += '<span class="cell">…' + C + '</span>';
+              html += '</div>';
+            }
+            if (moreT) html += '<div class="mat-row"><span class="row-lbl">…</span><span class="cell">' + moreT + '</span></div>';
+            html += '</div>';
+          }
+          html += '</div>';
+          stageEl.innerHTML = html;
+        } else if (activeStage === 2) {
+          let html = '<div><span class="stat-pill">Q, K, V Shape: (' + B + ', ' + H + ', ' + T + ', ' + dk + ')</span>' +
+            '<span class="stat-pill">H=' + H + ' heads × d<sub>k</sub>=' + dk + ' = C=' + C + '</span></div>' +
+            '<p style="margin:0.5rem 0;font-size:0.9rem;"><strong>Slicing <code>C=' + C + '</code> into <code>H=' + H + '</code> colored attention heads</strong> — each head independently runs causal <code>(' + T + ' × ' + T + ')</code> attention over its own <code>d<sub>k</sub>=' + dk + '</code> slice:</p>' +
+            '<div class="batch-stack"><div class="slice-card"><div class="slice-title">Batch b=0 — C=' + C + ' split across ' + H + ' heads (width d<sub>k</sub>=' + dk + ' each)</div>';
+          const showHeads = Math.min(H, 4);
+          const showDk = Math.min(dk, 2);
+          for (let t = 0; t < showT; t++) {
+            html += '<div class="mat-row"><span class="row-lbl">t=' + t + ' ' + sampleWords[t] + '</span>';
+            for (let h = 0; h < showHeads; h++) {
+              for (let d = 0; d < showDk; d++) {
+                html += '<span class="cell h' + (h % 4) + '">H' + h + '</span>';
+              }
+              if (dk > showDk) html += '<span class="cell h' + (h % 4) + '">…' + dk + '</span>';
+            }
+            if (H > showHeads) html += '<span class="cell">…' + H + ' heads</span>';
+            html += '</div>';
+          }
+          html += '</div></div>';
+          stageEl.innerHTML = html;
+        } else {
+          let html = '<div><span class="stat-pill">Logits Shape: (' + B + ', ' + T + ', ' + V + ')</span>' +
+            '<span class="stat-pill">Total next-token scores: ' + (B * T * V).toLocaleString() + '</span></div>' +
+            '<p style="margin:0.5rem 0;font-size:0.9rem;"><strong>Output 3D box of next-token logits</strong> — every position <code>(b, t)</code> outputs <code>V=' + V + '</code> scores (green = highest-scoring next token)' + moreB + ':</p>' +
+            '<div class="batch-stack">';
+          for (let b = 0; b < showB; b++) {
+            html += '<div class="slice-card"><div class="slice-title">Batch b=' + b + ' — ' + T + ' × ' + V + ' logits</div>';
+            for (let t = 0; t < showT; t++) {
+              const bestIdx = (t + 1 + b) % showV;
+              html += '<div class="mat-row"><span class="row-lbl">t=' + t + '→' + (t + 1) + '</span>';
+              for (let v = 0; v < showV; v++) {
+                const score = v === bestIdx ? '+2.3' : (-0.8 + v * 0.15).toFixed(1);
+                html += '<span class="cell ' + (v === bestIdx ? 'best' : 'logit') + '">' + score + '</span>';
+              }
+              if (V > showV) html += '<span class="cell">…' + V + '</span>';
+              html += '</div>';
+            }
+            html += '</div>';
+          }
+          html += '</div>';
+          stageEl.innerHTML = html;
+        }
+      }
+
+      nodes.forEach(function (n) {
+        n.addEventListener('click', function () {
+          activeStage = Number(n.dataset.stage);
+          render();
+        });
+      });
+
+      [inB, inT, inC, inH, inV].forEach(function (el) {
+        el.addEventListener('input', render);
+        el.addEventListener('change', render);
+      });
+
+      function applyPreset(btnId, b, t, c, h, v) {
+        inB.value = String(b);
+        inT.value = String(t);
+        inC.value = String(c);
+        inH.value = String(h);
+        inV.value = String(v);
+        ['preset-toy', 'preset-tiny', 'preset-bpe'].forEach(function (id) {
+          document.getElementById(id).classList.toggle('active', id === btnId);
+        });
+        render();
+      }
+
+      document.getElementById('preset-toy').addEventListener('click', function () { applyPreset('preset-toy', 2, 4, 4, 2, 6); });
+      document.getElementById('preset-tiny').addEventListener('click', function () { applyPreset('preset-tiny', 2, 64, 64, 4, 53); });
+      document.getElementById('preset-bpe').addEventListener('click', function () { applyPreset('preset-bpe', 4, 256, 256, 4, 2048); });
+
+      render();
+    })();
+  </script>
+</body>
+</html>

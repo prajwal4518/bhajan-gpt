@@ -18,10 +18,17 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Foundational paper adapting Byte-Pair Encoding (BPE) from compression to open-vocabulary subword tokenization. Use for: understanding iterative pair merging and why subwords solve OOV words.
 - [Repo: `karpathy/minbpe` — Minimal, clean code for the BPE algorithm](https://github.com/karpathy/minbpe)
   Clean educational reference implementation of byte-level BPE (`BasicTokenizer` and `RegexTokenizer`) showing training merges, rank-ordered encoding, and special-token handling. Use for: designing and verifying our from-scratch Devanagari BPE **Tokenizer** (Issue #5).
+- [Paper: _Attention Is All You Need_ — Vaswani et al. (NeurIPS 2017 / arXiv:1706.03762)](https://arxiv.org/abs/1706.03762)
+  Foundational paper introducing Scaled Dot-Product Attention (`softmax(QK^T / sqrt(d_k)) V`) and Multi-Head Attention. Use for: building causal multi-head self-attention and transformer blocks (Issue #6).
+- [PyTorch `torch.nn.LayerNorm` Documentation](https://pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html)
+  Official PyTorch reference for feature-wise Layer Normalization. Use for: GPT-2 Pre-LayerNorm sub-blocks and final LayerNorm (Issue #6).
+- [PyTorch `torch.nn.GELU` Documentation](https://pytorch.org/docs/stable/generated/torch.nn.GELU.html)
+  Official PyTorch reference for Gaussian Error Linear Units. Use for: classic GPT-2 feed-forward MLP activation (Issue #6).
+- [PyTorch `torch.tril` Documentation](https://pytorch.org/docs/stable/generated/torch.tril.html)
+  Official PyTorch reference for lower-triangular matrix masks. Use for: causal attention masking so tokens never attend to future positions (Issue #6).
 
 ## Gaps
 
 Primary sources to fetch and verify in upcoming modules:
-- Transformer & GPT-2 architecture (Vaswani et al. 2017; Radford et al. 2019; PyTorch `torch.nn` docs) — needed for Issue #6/#7.
 - Modern upgrades (RMSNorm, RoPE, SwiGLU, KV Cache papers/specs) — needed for Issue #10.
 - Retrieval-Augmented Generation & LoRA (Lewis et al. 2020; Hu et al. 2021) — needed for Issue #11/#12.

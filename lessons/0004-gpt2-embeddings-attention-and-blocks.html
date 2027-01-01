@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 04: Embeddings, Causal Multi-Head Attention &amp; GPT-2 Blocks</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+  <style>
+    .attn-grid {
+      display: grid;
+      grid-template-columns: 78px repeat(4, minmax(56px, 1fr));
+      gap: 0.35rem;
+      margin: 0.75rem 0;
+      font-family: var(--sans);
+      font-size: 0.85rem;
+    }
+    .attn-cell {
+      padding: 0.45rem 0.35rem;
+      border-radius: 5px;
+      text-align: center;
+      border: 1px solid var(--border);
+      background: #fff;
+    }
+    .attn-head {
+      font-weight: 700;
+      background: var(--surface);
+      color: var(--muted);
+    }
+    .attn-allow {
+      background: var(--ok-soft);
+      border-color: var(--ok);
+      color: var(--ok);
+      font-weight: 600;
+    }
+    .attn-mask {
+      background: var(--bad-soft);
+      border-color: var(--bad);
+      color: var(--bad);
+    }
+    .attn-active {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 04 (Issue #6)</div>
+      <h1>Inside GPT-2: Embeddings, Causal Self-Attention &amp; Blocks</h1>
+      <p class="subtitle">Our Bigram baseline only saw <strong>1 token</strong>. Now we build a real decoder-only Transformer <strong>Base Model</strong> that attends across an entire <strong>Context Window</strong> — without ever peeking into the future.</p>
+      <div class="meta-bar">
+        <span>~5 min read + recall check</span>
+        <span>Prev: <a href="./0003-devanagari-bpe-tokenizer.html">Lesson 03</a></span>
+        <span>Reference: <a href="../reference/gpt2-transformer-cheatsheet.html">GPT-2 Transformer Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Concrete Shape Flow: <code>(B, T)</code> → <code>(B, T, V)</code></h2>
+      <p>
+        Every GPT-2 forward pass is a clean pipeline of four tensor transformations. Notice the outside contract is <strong>identical</strong> to our Bigram baseline: integer token IDs <code>(B, T)</code> go in, next-token logits <code>(B, T, V)</code> come out.
+      </p>
+
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Step 1 · Embed</div>
+          <div class="step-title">Token + Position</div>
+          <p><code>tok_emb(x) + pos_emb(0..T-1)</code> turns <code>(B, T)</code> IDs into <code>(B, T, C)</code> vectors encoding <em>what</em> and <em>where</em>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 2 · Attend</div>
+          <div class="step-title">Causal Multi-Head</div>
+          <p>Split <code>C</code> into <code>H</code> heads, score <code>Q @ K<sup>T</sup> / √d<sub>k</sub></code>, mask future cells to <code>-∞</code>, blend <code>V</code> → <code>(B, T, C)</code>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 3 · Think</div>
+          <div class="step-title">Pre-LN + GELU MLP</div>
+          <p>Normalize first (<a href="https://pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html"><code>LayerNorm</code></a>), expand <code>C → 4C → C</code> with <a href="https://pytorch.org/docs/stable/generated/torch.nn.GELU.html"><code>GELU</code></a>, and add residuals.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Step 4 · Predict</div>
+          <div class="step-title">Weight-Tied Head</div>
+          <p>Final <code>LayerNorm</code> then project <code>(B, T, C) → (B, T, V)</code> reusing <code>tok_emb.weight</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Interactive: Query, Key, Value &amp; the Causal Mask</h2>
+      <p>
+        In <a href="https://arxiv.org/abs/1706.03762">Vaswani et al. (2017)</a>, each token projects its vector into three roles:
+        <strong>Query (Q)</strong> ("what am I looking for?"), <strong>Key (K)</strong> ("what do I advertise?"), and <strong>Value (V)</strong> ("what information do I pass along if matched?").
+      </p>
+      <p>
+        Because a GPT <strong>Base Model</strong> predicts the <em>next</em> token, token <code>t</code> must <strong>never see tokens <code>t+1, t+2, …</code></strong>. We apply a lower-triangular mask (<a href="https://pytorch.org/docs/stable/generated/torch.tril.html"><code>torch.tril</code></a>) setting upper-triangle scores to <code>-∞</code> <em>before</em> <code>softmax</code>, so <code>e<sup>-∞</sup> = 0</code>! Click any Query token below to inspect what it sees:
+      </p>
+
+      <div class="widget" id="causal-explorer">
+        <div class="widget-controls">
+          <button class="btn active" data-q="0">Query t=0: जागा</button>
+          <button class="btn" data-q="1">Query t=1: हो</button>
+          <button class="btn" data-q="2">Query t=2: मानवा</button>
+          <button class="btn" data-q="3">Query t=3: ।</button>
+        </div>
+        <div id="causal-stage"></div>
+      </div>
+
+      <div class="callout">
+        <div class="callout-title">Why Divide by <code>√d<sub>k</sub></code>?</div>
+        When head dimension <code>d<sub>k</sub></code> is large (say 64), dot products <code>Q @ K<sup>T</sup></code> grow large in magnitude. Huge inputs push <code>softmax</code> into flat saturation zones (99.99% on one token, 0.00% elsewhere) where gradients vanish. Dividing by <code>√d<sub>k</sub></code> keeps score variance near <code>1</code>!
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Three GPT-2 Design Choices That Keep Training Stable</h2>
+      <div class="compare-grid">
+        <div class="card">
+          <span class="badge ok">Residual Highway</span>
+          <h3><code>x = x + subblock(ln(x))</code></h3>
+          <p>Like a clean bypass lane, adding <code>x</code> back lets gradients flow straight from loss to the earliest embeddings without vanishing across stacked blocks.</p>
+        </div>
+        <div class="card">
+          <span class="badge ok">Pre-LayerNorm (GPT-2)</span>
+          <h3>Normalize <em>Before</em> Attention &amp; MLP</h3>
+          <p>GPT-2 moved <code>LayerNorm</code> to the input of each sub-block (plus one final <code>LayerNorm</code> before logits), making deep blocks far easier to train stably.</p>
+        </div>
+        <div class="card">
+          <span class="badge ok">Weight Tying</span>
+          <h3>One <code>(V, C)</code> Table for In &amp; Out</h3>
+          <p>Sharing <code>lm_head.weight = tok_emb.weight</code> cuts redundant parameters dramatically on small models like <code>tiny-cpu</code> and ties input/output token geometry together.</p>
+        </div>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-04">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback below each question.</p>
+
+      <div class="quiz-q" data-answer="0" data-explanation="Setting future scores to -infinity before softmax ensures e^(-infinity) = 0, so future tokens get exactly 0% attention weight and cannot leak backward.">
+        <p class="quiz-prompt">1. Why does causal self-attention fill positions above the main diagonal with <code>-∞</code> <em>before</em> applying <code>softmax</code>?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">So softmax assigns zero probability to future tokens.</button>
+          <button class="quiz-opt">So PyTorch skips computing gradients on earlier rows.</button>
+          <button class="quiz-opt">So positional embeddings stay zero across each layer.</button>
+          <button class="quiz-opt">So GELU converts large scores into positive integers.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="2" data-explanation="Without 1/sqrt(d_k) scaling, dot products grow with head dimension d_k and push softmax into extreme one-hot saturation where gradients nearly vanish.">
+        <p class="quiz-prompt">2. In scaled dot-product attention <code>softmax((Q @ K<sup>T</sup>) / √d<sub>k</sub>) @ V</code>, why do we divide by <code>√d<sub>k</sub></code>?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">To double sequence length inside each Context Window.</button>
+          <button class="quiz-opt">To force every attention head into identical weights.</button>
+          <button class="quiz-opt">To stop large scores from saturating softmax outputs.</button>
+          <button class="quiz-opt">To erase positional offsets from every Query vector.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="1" data-explanation="Dot-product self-attention compares Queries and Keys as an unordered set; adding learned positional embeddings gives each token vector its exact slot inside the Context Window.">
+        <p class="quiz-prompt">3. Why do we add positional embeddings (<code>pos_emb</code>) to token embeddings (<code>tok_emb</code>) before the first transformer block?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Because attention requires twice as many vocab rows.</button>
+          <button class="quiz-opt">Because attention alone cannot tell token word order.</button>
+          <button class="quiz-opt">Because LayerNorm deletes token IDs after step zero.</button>
+          <button class="quiz-opt">Because cross-entropy needs row offsets to run loss.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-score"></div>
+    </section>
+
+    <footer class="lesson-footer">
+      <p>
+        <strong>Recommended primary sources:</strong>
+        <a href="https://arxiv.org/abs/1706.03762">Vaswani et al. (2017) — Attention Is All You Need</a>,
+        <a href="https://pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html"><code>nn.LayerNorm</code></a>,
+        <a href="https://pytorch.org/docs/stable/generated/torch.nn.GELU.html"><code>nn.GELU</code></a>, and
+        <a href="https://pytorch.org/docs/stable/generated/torch.tril.html"><code>torch.tril</code></a>, plus the
+        <a href="../reference/gpt2-transformer-cheatsheet.html">GPT-2 Transformer Cheat Sheet</a>.
+      </p>
+      <p>
+        <strong>Questions or anything fuzzy?</strong> Ask your teacher agent (or run <code>/wait-what</code> on Q/K/V, multi-head splitting, Pre-LayerNorm, or weight tying) before we confirm the Issue #6 seam and start <code>/tdd</code>!
+      </p>
+    </footer>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const stage = document.getElementById('causal-stage');
+      const btns = document.querySelectorAll('#causal-explorer [data-q]');
+      const tokens = ['जागा', 'हो', 'मानवा', '।'];
+      const weights = [
+        [1.00, 0, 0, 0],
+        [0.42, 0.58, 0, 0],
+        [0.35, 0.20, 0.45, 0],
+        [0.28, 0.14, 0.38, 0.20]
+      ];
+      const notes = [
+        't=0 ("जागा") has no earlier tokens — it puts 100% of its attention weight on itself.',
+        't=1 ("हो") can attend to t=0 ("जागा") and itself; t=2 and t=3 are masked to -∞ (0%).',
+        't=2 ("मानवा") blends context from "जागा", "हो", and itself; future punctuation "।" is masked.',
+        't=3 ("।") sees the full past Context Window (t=0..3) to predict what starts the next line!'
+      ];
+
+      function show(activeRow) {
+        let html = '<div class="attn-grid"><div class="attn-cell attn-head">Q \\ K</div>';
+        tokens.forEach(function (tok, c) {
+          html += '<div class="attn-cell attn-head">K' + c + ': ' + tok + '</div>';
+        });
+        tokens.forEach(function (tok, r) {
+          const rowActive = r === activeRow ? ' attn-active' : '';
+          html += '<div class="attn-cell attn-head' + rowActive + '">Q' + r + ': ' + tok + '</div>';
+          for (let c = 0; c < 4; c++) {
+            if (c > r) {
+              html += '<div class="attn-cell attn-mask' + rowActive + '">-∞ (0%)</div>';
+            } else {
+              html += '<div class="attn-cell attn-allow' + rowActive + '">' + Math.round(weights[r][c] * 100) + '%</div>';
+            }
+          }
+        });
+        html += '</div><p style="margin:0.5rem 0 0;font-family:var(--sans);font-size:0.88rem;color:var(--muted);">' + notes[activeRow] + '</p>';
+        stage.innerHTML = html;
+        btns.forEach(function (b, i) { b.classList.toggle('active', i === activeRow); });
+      }
+
+      btns.forEach(function (b) {
+        b.addEventListener('click', function () { show(Number(b.dataset.q)); });
+      });
+      show(0);
+    })();
+  </script>
+</body>
+</html>
