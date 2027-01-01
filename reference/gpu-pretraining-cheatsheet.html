@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Reference: GPU Mixed Precision &amp; Colab T4 Runner Cheat Sheet</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Quick Reference</div>
+      <h1>GPU Mixed Precision &amp; Colab T4 Runner Cheat Sheet</h1>
+      <p class="subtitle">Compressed reference for <code>resolve_runtime_precision</code>, mixed-precision AMP steps, and <code>notebooks/colab_t4_pretraining.ipynb</code>.</p>
+      <div class="meta-bar">
+        <span>Lesson: <a href="../lessons/0007-gpu-mixed-precision-and-loss-curves.html">Lesson 07</a></span>
+        <span>Prev Reference: <a href="./pretraining-and-decoding-cheatsheet.html">Pretraining &amp; Decoding Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Precision Resolution Matrix (<code>resolve_runtime_precision</code>)</h2>
+      <table>
+        <thead>
+          <tr><th>Hardware</th><th>Requested</th><th>Resolved</th><th>Autocast dtype</th><th><code>GradScaler</code></th></tr>
+        </thead>
+        <tbody>
+          <tr><td>CPU</td><td><code>auto</code> / any</td><td><code>fp32</code></td><td>None</td><td>Off</td></tr>
+          <tr><td>Colab T4 (CUDA, no bf16)</td><td><code>auto</code> / <code>fp16</code></td><td><code>fp16</code></td><td><code>torch.float16</code></td><td><strong>On</strong></td></tr>
+          <tr><td>Ampere+ GPU (CUDA, bf16)</td><td><code>auto</code> / <code>bf16</code></td><td><code>bf16</code></td><td><code>torch.bfloat16</code></td><td>Off</td></tr>
+          <tr><td>Any CUDA GPU</td><td><code>fp32</code></td><td><code>fp32</code></td><td>None</td><td>Off</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>2. AMP + Gradient Clipping Order (<code>fp16</code> on T4)</h2>
+      <ol>
+        <li><code>with torch.amp.autocast("cuda", dtype=torch.float16): _, loss = model(x, y)</code></li>
+        <li><code>scaler.scale(loss).backward()</code></li>
+        <li><code>scaler.unscale_(optimizer)</code> <em>(required before clipping!)</em></li>
+        <li><code>torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)</code></li>
+        <li><code>scaler.step(optimizer)</code> and <code>scaler.update()</code></li>
+      </ol>
+    </section>
+
+    <section>
+      <h2>3. Colab T4 Run &amp; Resume Command</h2>
+      <pre><code>python -m bhajan_gpt.pretraining \
+  --corpus /content/drive/MyDrive/bhajan-gpt/data/bhajans.jsonl \
+  --tokenizer bpe --vocab-size 2048 \
+  --preset bhajan-gpu --device auto --precision auto \
+  --steps 2000 --batch-size 32 --max-lr 6e-4 --min-lr 6e-5 --warmup-steps 100 \
+  --eval-interval 100 --checkpoint-interval 250 \
+  --checkpoint /content/drive/MyDrive/bhajan-gpt/checkpoints/bhajan_gpu_bpe2048.pt \
+  --metrics-out /content/drive/MyDrive/bhajan-gpt/checkpoints/bhajan_gpu_bpe2048_metrics.json</code></pre>
+      <p>After a disconnect, re-run with <code>--resume-from /content/drive/MyDrive/bhajan-gpt/checkpoints/bhajan_gpu_bpe2048.pt</code> (the notebook adds this automatically when the checkpoint file exists).</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -36,6 +36,12 @@ Curated primary sources used to ground lessons and reference sheets. Only verifi
   Official PyTorch reference for global gradient norm clipping. Use for: stabilizing **Pretraining** against noisy gradient spikes (Issue #7).
 - [Paper: _The Curious Case of Neural Text Degeneration_ — Holtzman et al. (ICLR 2020 / arXiv:1904.09751)](https://arxiv.org/abs/1904.09751)
   Demonstrates why likelihood-maximizing greedy decoding loops and introduces nucleus (`top_p`) sampling. Use for: autoregressive decoding knobs in `generation.py` (Issue #7).
+- [Paper: _Mixed Precision Training_ — Micikevicius et al. (ICLR 2018 / arXiv:1710.03740)](https://arxiv.org/abs/1710.03740)
+  Introduces FP32 master weights, FP16 forward/backward arithmetic, and dynamic loss scaling to prevent gradient underflow. Use for: understanding CUDA `fp16` mixed precision on Colab T4 (Issue #8).
+- [PyTorch Automatic Mixed Precision (`torch.amp`) Documentation](https://pytorch.org/docs/stable/amp.html)
+  Official PyTorch reference for `torch.amp.autocast` and `torch.amp.GradScaler`. Use for: device-agnostic mixed-precision **Pretraining** in `pretraining.py` (Issue #8).
+- [PyTorch Automatic Mixed Precision Examples](https://pytorch.org/docs/stable/notes/amp_examples.html)
+  Official PyTorch recipes for `GradScaler`, unscaling before `clip_grad_norm_`, and checkpointing scaler state. Use for: implementing and resuming CUDA `fp16` **Pretraining** cleanly (Issue #8).
 
 ## Gaps
 

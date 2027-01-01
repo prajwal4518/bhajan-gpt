@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from bhajan_gpt.pretraining import (
     evaluate_loss,
     load_checkpoint,
     pretrain,
+    resolve_runtime_precision,
     save_checkpoint,
 )
 from bhajan_gpt.pretraining import main as pretraining_main
@@ -392,3 +394,178 @@ def test_pretraining_cli_runs_end_to_end_and_saves_reloadable_checkpoint(
     assert "step=6" in out
     assert "val_ppl=" in out
     assert "Generated:" in out
+
+
+def test_resolve_runtime_precision_selects_cpu_fp32_and_cuda_mixed_precision() -> None:
+    """CPU always uses fp32; CUDA T4 auto-picks fp16+GradScaler; bf16-capable CUDA picks bf16."""
+    # Local CPU: auto and explicit mixed modes safely resolve to fp32 without GradScaler.
+    for requested in ("auto", "fp32", "fp16", "bf16"):
+        rt = resolve_runtime_precision(
+            device="auto", precision=requested, cuda_available=False, bf16_supported=False
+        )
+        assert rt.device == torch.device("cpu")
+        assert rt.precision == "fp32"
+        assert rt.autocast_dtype is None
+        assert rt.use_grad_scaler is False
+
+    # Colab T4 (CUDA without bf16): auto picks fp16 + GradScaler.
+    t4_auto = resolve_runtime_precision(
+        device="auto", precision="auto", cuda_available=True, bf16_supported=False
+    )
+    assert t4_auto.device == torch.device("cuda")
+    assert t4_auto.precision == "fp16"
+    assert t4_auto.autocast_dtype is torch.float16
+    assert t4_auto.use_grad_scaler is True
+
+    # Ampere+ GPU (CUDA with bf16): auto picks bf16 without GradScaler.
+    ampere_auto = resolve_runtime_precision(
+        device="auto", precision="auto", cuda_available=True, bf16_supported=True
+    )
+    assert ampere_auto.device == torch.device("cuda")
+    assert ampere_auto.precision == "bf16"
+    assert ampere_auto.autocast_dtype is torch.bfloat16
+    assert ampere_auto.use_grad_scaler is False
+
+    # Explicit CUDA fp32 disables autocast and scaler.
+    cuda_fp32 = resolve_runtime_precision(
+        device="cuda", precision="fp32", cuda_available=True, bf16_supported=False
+    )
+    assert cuda_fp32.device == torch.device("cuda")
+    assert cuda_fp32.precision == "fp32"
+    assert cuda_fp32.autocast_dtype is None
+    assert cuda_fp32.use_grad_scaler is False
+
+    # Invalid precision or requesting CUDA when unavailable raises ValueError.
+    with pytest.raises(ValueError, match="precision"):
+        resolve_runtime_precision(device="cpu", precision="int8")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="CUDA"):
+        resolve_runtime_precision(device="cuda", precision="auto", cuda_available=False)
+
+
+def test_pretrain_supports_precision_periodic_checkpoints_and_metrics_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Trainer uses CPU fp32 cleanly, persists scaler state, checkpoints, and logs metrics."""
+    with pytest.raises(ValueError, match="precision"):
+        PretrainingConfig(precision="int8")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="checkpoint_interval"):
+        PretrainingConfig(checkpoint_interval=0)
+
+    # Verify optional GradScaler state_dict round-trips safely under weights_only=True.
+    split, char_tok, _ = _fixture_splits_and_char_tokenizer()
+    model = BhajanGPT(preset_config("tiny-cpu", vocab_size=char_tok.vocab_size))
+    opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    fake_scaler_state = {
+        "scale": 65536.0,
+        "growth_factor": 2.0,
+        "backoff_factor": 0.5,
+        "growth_interval": 2000,
+        "_growth_tracker": 0,
+    }
+    scaler_ckpt = tmp_path / "with_scaler.pt"
+    save_checkpoint(
+        scaler_ckpt,
+        model=model,
+        optimizer=opt,
+        step=5,
+        tokenizer=char_tok,
+        scaler_state_dict=fake_scaler_state,
+    )
+    loaded_scaler = load_checkpoint(scaler_ckpt)
+    assert loaded_scaler.scaler_state_dict == fake_scaler_state
+
+    # Verify CLI with BPE, --device cpu, --precision auto, periodic checkpoints, and resume metrics.
+    ckpt_path = tmp_path / "bpe_gpu_runner.pt"
+    metrics_path = tmp_path / "metrics.json"
+    common_args = [
+        "--corpus",
+        str(FIXTURE_PATH),
+        "--tokenizer",
+        "bpe",
+        "--vocab-size",
+        "340",
+        "--preset",
+        "tiny-cpu",
+        "--device",
+        "cpu",
+        "--precision",
+        "auto",
+        "--eval-interval",
+        "3",
+        "--checkpoint-interval",
+        "3",
+        "--batch-size",
+        "2",
+        "--checkpoint",
+        str(ckpt_path),
+        "--metrics-out",
+        str(metrics_path),
+        "--max-new-tokens",
+        "10",
+        "--seed",
+        "42",
+    ]
+    assert pretraining_main([*common_args, "--steps", "3"]) == 0
+    assert ckpt_path.exists() and metrics_path.exists()
+
+    # Resuming to step 6 preserves prior steps 1..3 in metrics.json instead of overwriting.
+    assert (
+        pretraining_main([*common_args, "--steps", "6", "--resume-from", str(ckpt_path)]) == 0
+    )
+
+    loaded = load_checkpoint(ckpt_path)
+    assert loaded.step == 6
+    assert isinstance(loaded.tokenizer, BPETokenizer)
+
+    metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+    assert metrics["step"] == 6
+    assert metrics["preset"] == "tiny-cpu"
+    assert metrics["device"] == "cpu"
+    assert metrics["precision"] == "fp32"
+    assert len(metrics["train_losses"]) == 6
+    assert [row["step"] for row in metrics["eval_history"]] == [3, 6]
+    assert all(math.isfinite(row["perplexity"]) for row in metrics["eval_history"])
+
+    out = capsys.readouterr().out
+    assert "precision=fp32" in out
+
+
+def test_colab_t4_notebook_is_thin_orchestration_only() -> None:
+    """Thin Colab T4 notebook only orchestrates Drive/repo/install/CLI with zero duplicated code."""
+    nb_path = Path(__file__).resolve().parent.parent / "notebooks" / "colab_t4_pretraining.ipynb"
+    assert nb_path.exists(), f"Missing Colab runner notebook: {nb_path}"
+
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    assert len(nb["cells"]) >= 5
+
+    code_source = "\n".join(
+        "".join(cell.get("source", []))
+        for cell in nb["cells"]
+        if cell.get("cell_type") == "code"
+    )
+    for required in (
+        "including_emulation=False",
+        "drive.mount",
+        "prajwal4518/bhajan-gpt",
+        "pip install --no-deps /content/bhajan-gpt",
+        "bhajan_gpt.pretraining",
+        '"--preset", "bhajan-gpu"',
+        '"--tokenizer", "bpe"',
+        '"--precision", "auto"',
+        "--checkpoint-interval",
+        "load_checkpoint",
+        "generate_text",
+    ):
+        assert required in code_source, f"Notebook missing required orchestration step: {required}"
+
+    for forbidden in (
+        "class BhajanGPT",
+        "class CausalSelfAttention",
+        "class BPETokenizer",
+        "class CharTokenizer",
+        "def pretrain(",
+        "def cosine_lr(",
+        "def generate(",
+    ):
+        assert forbidden not in code_source, f"Notebook duplicates package code: {forbidden}"

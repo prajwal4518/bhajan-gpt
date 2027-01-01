@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -10,7 +11,7 @@ import tempfile
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import torch
 
@@ -20,6 +21,85 @@ from bhajan_gpt.corpus import load_bhajans, split_corpus
 from bhajan_gpt.generation import generate_text
 from bhajan_gpt.model import BhajanGPT, GPTConfig, preset_config
 from bhajan_gpt.tokenizer import CharTokenizer, Tokenizer
+
+PrecisionMode = Literal["auto", "fp32", "fp16", "bf16"]
+ResolvedPrecision = Literal["fp32", "fp16", "bf16"]
+_VALID_PRECISIONS: frozenset[str] = frozenset(get_args(PrecisionMode))
+
+
+def _validate_precision(precision: str) -> None:
+    if precision not in _VALID_PRECISIONS:
+        raise ValueError(
+            f"Unknown precision {precision!r} (expected one of {sorted(_VALID_PRECISIONS)})"
+        )
+
+
+def _autocast_context(
+    device: torch.device, dtype: torch.dtype | None
+) -> contextlib.AbstractContextManager[Any]:
+    if dtype is None:
+        return contextlib.nullcontext()
+    return torch.amp.autocast(device_type=device.type, dtype=dtype)
+
+
+@dataclass(frozen=True)
+class RuntimePrecision:
+    """Resolved execution device and numeric precision settings."""
+
+    device: torch.device
+    precision: ResolvedPrecision
+    autocast_dtype: torch.dtype | None
+    use_grad_scaler: bool
+
+
+def resolve_runtime_precision(
+    device: str | torch.device = "auto",
+    precision: PrecisionMode = "auto",
+    *,
+    cuda_available: bool | None = None,
+    bf16_supported: bool | None = None,
+) -> RuntimePrecision:
+    """Resolve device and mixed-precision mode cleanly for local CPU and CUDA GPUs."""
+    _validate_precision(precision)
+
+    has_cuda = torch.cuda.is_available() if cuda_available is None else cuda_available
+    if isinstance(device, torch.device):
+        resolved_device = device
+    elif device == "auto":
+        resolved_device = torch.device("cuda" if has_cuda else "cpu")
+    else:
+        resolved_device = torch.device(device)
+
+    if resolved_device.type == "cuda" and not has_cuda:
+        raise ValueError("CUDA device requested, but CUDA is not available")
+
+    if resolved_device.type != "cuda":
+        return RuntimePrecision(
+            device=resolved_device,
+            precision="fp32",
+            autocast_dtype=None,
+            use_grad_scaler=False,
+        )
+
+    has_bf16 = (
+        torch.cuda.is_bf16_supported(including_emulation=False)
+        if bf16_supported is None
+        else bf16_supported
+    )
+    if precision == "auto":
+        if has_bf16:
+            return RuntimePrecision(resolved_device, "bf16", torch.bfloat16, False)
+        return RuntimePrecision(resolved_device, "fp16", torch.float16, True)
+    if precision == "fp32":
+        return RuntimePrecision(resolved_device, "fp32", None, False)
+    if precision == "fp16":
+        return RuntimePrecision(resolved_device, "fp16", torch.float16, True)
+    if not has_bf16:
+        raise ValueError(
+            "bf16 precision requested, but this CUDA GPU does not support bf16; "
+            "use precision='auto' or 'fp16'"
+        )
+    return RuntimePrecision(resolved_device, "bf16", torch.bfloat16, False)
 
 
 @dataclass(frozen=True)
@@ -33,9 +113,11 @@ class PretrainingConfig:
     weight_decay: float = 0.01
     max_grad_norm: float = 1.0
     eval_interval: int | None = 20
+    checkpoint_interval: int | None = None
     schedule_steps: int | None = None
     seed: int | None = None
     device: str = "cpu"
+    precision: PrecisionMode = "auto"
 
     def __post_init__(self) -> None:
         if self.steps < 1:
@@ -58,6 +140,11 @@ class PretrainingConfig:
             raise ValueError(f"max_grad_norm must be finite and > 0, got {self.max_grad_norm}")
         if self.eval_interval is not None and self.eval_interval < 1:
             raise ValueError(f"eval_interval must be >= 1, got {self.eval_interval}")
+        if self.checkpoint_interval is not None and self.checkpoint_interval < 1:
+            raise ValueError(
+                f"checkpoint_interval must be >= 1, got {self.checkpoint_interval}"
+            )
+        _validate_precision(self.precision)
 
 
 @dataclass(frozen=True)
@@ -77,6 +164,8 @@ class PretrainingResult:
     train_losses: list[float]
     eval_history: list[EvalSnapshot]
     final_lr: float
+    device: str = "cpu"
+    precision: ResolvedPrecision = "fp32"
 
 
 @dataclass(frozen=True)
@@ -89,6 +178,8 @@ class LoadedCheckpoint:
     config: GPTConfig
     tokenizer: Tokenizer
     rng_state: torch.Tensor | None = None
+    cuda_rng_state: torch.Tensor | None = None
+    scaler_state_dict: dict[str, Any] | None = None
 
 
 def cosine_lr(
@@ -137,18 +228,22 @@ def evaluate_loss(
     dataloader: Iterable[tuple[torch.Tensor, torch.Tensor]],
     *,
     device: str | torch.device = "cpu",
+    autocast_dtype: torch.dtype | None = None,
 ) -> tuple[float, float]:
     """Evaluate token-weighted loss and perplexity without mutating train/eval mode."""
+    target_device = torch.device(device)
     was_training = model.training
     rng_state = torch.get_rng_state()
     model.eval()
     total_loss = 0.0
     total_tokens = 0
+    amp_ctx = _autocast_context(target_device, autocast_dtype)
     try:
         for x, y in dataloader:
-            x = x.to(device)
-            y = y.to(device)
-            _, loss = model(x, y)
+            x = x.to(target_device)
+            y = y.to(target_device)
+            with amp_ctx:
+                _, loss = model(x, y)
             assert loss is not None
             valid_tokens = int((y != -100).sum().item())
             if valid_tokens == 0:
@@ -221,6 +316,7 @@ def save_checkpoint(
     optimizer: torch.optim.Optimizer,
     step: int,
     tokenizer: Tokenizer,
+    scaler_state_dict: dict[str, Any] | None = None,
 ) -> Path:
     """Atomically save a self-describing checkpoint with weights, optimizer, metadata, Tokenizer."""
     if step < 0:
@@ -235,13 +331,21 @@ def save_checkpoint(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(f"{out_path.name}.tmp")
 
-    payload = {
+    model_device = next(model.parameters()).device
+    cuda_rng_state = (
+        torch.cuda.get_rng_state(model_device)
+        if model_device.type == "cuda" and torch.cuda.is_available()
+        else None
+    )
+    payload: dict[str, Any] = {
         "step": step,
         "model_config": asdict(model.config),
         "model_state_dict": model.state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
         "tokenizer": _serialize_tokenizer(tokenizer),
         "rng_state": torch.get_rng_state(),
+        "cuda_rng_state": cuda_rng_state,
+        "scaler_state_dict": scaler_state_dict,
     }
 
     try:
@@ -277,6 +381,10 @@ def load_checkpoint(
     step = int(payload["step"])
     raw_rng = payload.get("rng_state")
     rng_state = raw_rng.cpu() if isinstance(raw_rng, torch.Tensor) else None
+    raw_cuda_rng = payload.get("cuda_rng_state")
+    cuda_rng_state = raw_cuda_rng.cpu() if isinstance(raw_cuda_rng, torch.Tensor) else None
+    raw_scaler = payload.get("scaler_state_dict")
+    scaler_state_dict = raw_scaler if isinstance(raw_scaler, dict) else None
 
     return LoadedCheckpoint(
         model=model,
@@ -285,7 +393,57 @@ def load_checkpoint(
         config=config,
         tokenizer=tokenizer,
         rng_state=rng_state,
+        cuda_rng_state=cuda_rng_state,
+        scaler_state_dict=scaler_state_dict,
     )
+
+
+def _write_metrics_atomically(
+    path: Path,
+    *,
+    step: int,
+    preset: str | None,
+    device: str,
+    precision: ResolvedPrecision,
+    train_losses: list[float],
+    eval_history: list[EvalSnapshot],
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    payload = {
+        "step": step,
+        "preset": preset,
+        "device": device,
+        "precision": precision,
+        "train_losses": train_losses,
+        "eval_history": [asdict(snap) for snap in eval_history],
+    }
+    try:
+        tmp_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink()
+        raise
+
+
+def _load_prior_metrics(
+    path: Path, *, max_step: int
+) -> tuple[list[float], list[EvalSnapshot]]:
+    if not path.exists():
+        return [], []
+    data = json.loads(path.read_text(encoding="utf-8"))
+    prior_losses = [float(x) for x in data.get("train_losses", [])][:max_step]
+    prior_evals = [
+        EvalSnapshot(
+            step=int(row["step"]),
+            val_loss=float(row["val_loss"]),
+            perplexity=float(row["perplexity"]),
+        )
+        for row in data.get("eval_history", [])
+        if int(row["step"]) <= max_step
+    ]
+    return prior_losses, prior_evals
 
 
 def pretrain(
@@ -297,13 +455,20 @@ def pretrain(
     tokenizer: Tokenizer | None = None,
     checkpoint_path: Path | str | None = None,
     resume_from: Path | str | LoadedCheckpoint | None = None,
+    metrics_path: Path | str | None = None,
+    log_progress: bool = False,
 ) -> PretrainingResult:
-    """Run local Pretraining with AdamW, warmup + cosine LR, gradient clipping, and checkpoints."""
-    device = torch.device(config.device)
+    """Run Pretraining with AdamW, warmup + cosine LR, mixed precision, and checkpoints."""
+    runtime = resolve_runtime_precision(config.device, config.precision)
+    device = runtime.device
     model.to(device)
+    scaler = (
+        torch.amp.GradScaler("cuda", enabled=True) if runtime.use_grad_scaler else None
+    )
 
     start_step = 0
     resolved_tokenizer = tokenizer
+    cuda_rng_to_restore: torch.Tensor | None = None
     if resume_from is not None:
         ckpt = (
             resume_from
@@ -333,8 +498,11 @@ def pretrain(
         else:
             optimizer = build_optimizer(model, lr=config.max_lr, weight_decay=config.weight_decay)
         optimizer.load_state_dict(ckpt.optimizer_state_dict)
+        if scaler is not None and ckpt.scaler_state_dict:
+            scaler.load_state_dict(ckpt.scaler_state_dict)
         start_step = ckpt.step
         rng_to_restore = ckpt.rng_state
+        cuda_rng_to_restore = ckpt.cuda_rng_state
     else:
         if config.seed is not None:
             torch.manual_seed(config.seed)
@@ -350,6 +518,16 @@ def pretrain(
         next(batch_iter)
     if rng_to_restore is not None:
         torch.set_rng_state(rng_to_restore)
+    if cuda_rng_to_restore is not None and device.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.set_rng_state(cuda_rng_to_restore, device=device)
+
+    resolved_metrics_path = Path(metrics_path) if metrics_path is not None else None
+    prior_losses: list[float] = []
+    prior_evals: list[EvalSnapshot] = []
+    if resolved_metrics_path is not None and start_step > 0:
+        prior_losses, prior_evals = _load_prior_metrics(
+            resolved_metrics_path, max_step=start_step
+        )
 
     train_losses: list[float] = []
     eval_history: list[EvalSnapshot] = []
@@ -373,11 +551,20 @@ def pretrain(
         y = y.to(device)
 
         optimizer.zero_grad(set_to_none=True)
-        _, loss = model(x, y)
+        with _autocast_context(device, runtime.autocast_dtype):
+            _, loss = model(x, y)
         assert loss is not None
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
-        optimizer.step()
+
+        if scaler is not None:
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+            optimizer.step()
 
         completed_step = step_idx + 1
         train_losses.append(loss.item())
@@ -387,34 +574,64 @@ def pretrain(
             and config.eval_interval is not None
             and (completed_step % config.eval_interval == 0 or completed_step == config.steps)
         ):
-            val_loss, ppl = evaluate_loss(model, val_loader, device=device)
+            val_loss, ppl = evaluate_loss(
+                model,
+                val_loader,
+                device=device,
+                autocast_dtype=runtime.autocast_dtype,
+            )
             eval_history.append(
                 EvalSnapshot(step=completed_step, val_loss=val_loss, perplexity=ppl)
             )
+            if log_progress:
+                print(
+                    f"[step {completed_step}/{config.steps}] lr={current_lr:.2e} | "
+                    f"train_loss={train_losses[-1]:.3f} | val_loss={val_loss:.3f} | "
+                    f"val_ppl={ppl:.2f}",
+                    flush=True,
+                )
 
-    if checkpoint_path is not None:
-        assert resolved_tokenizer is not None
-        save_checkpoint(
-            checkpoint_path,
-            model=model,
-            optimizer=optimizer,
-            step=completed_step,
-            tokenizer=resolved_tokenizer,
+        should_checkpoint = completed_step == config.steps or (
+            config.checkpoint_interval is not None
+            and completed_step % config.checkpoint_interval == 0
         )
+        if should_checkpoint:
+            if checkpoint_path is not None:
+                assert resolved_tokenizer is not None
+                save_checkpoint(
+                    checkpoint_path,
+                    model=model,
+                    optimizer=optimizer,
+                    step=completed_step,
+                    tokenizer=resolved_tokenizer,
+                    scaler_state_dict=scaler.state_dict() if scaler is not None else None,
+                )
+            if resolved_metrics_path is not None:
+                _write_metrics_atomically(
+                    resolved_metrics_path,
+                    step=completed_step,
+                    preset=model.config.preset,
+                    device=str(device),
+                    precision=runtime.precision,
+                    train_losses=prior_losses + train_losses,
+                    eval_history=prior_evals + eval_history,
+                )
 
     return PretrainingResult(
         step=completed_step,
         train_losses=train_losses,
         eval_history=eval_history,
         final_lr=current_lr,
+        device=str(device),
+        precision=runtime.precision,
     )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI utility: run local Pretraining, save a self-describing checkpoint, and sample text."""
+    """CLI utility: run Pretraining, save a self-describing checkpoint, and sample text."""
     parser = argparse.ArgumentParser(
         prog="python -m bhajan_gpt.pretraining",
-        description="Run local Pretraining for BhajanGPT and generate a sample continuation.",
+        description="Run Pretraining for BhajanGPT on CPU or CUDA GPU and sample text.",
     )
     parser.add_argument(
         "--corpus",
@@ -424,14 +641,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tokenizer", choices=("char", "bpe"), default="char")
     parser.add_argument("--vocab-size", type=int, default=512, help="BPE target vocab size.")
     parser.add_argument("--preset", choices=("tiny-cpu", "bhajan-gpu"), default="tiny-cpu")
+    parser.add_argument("--device", default="auto", help="Device: auto, cpu, or cuda.")
+    parser.add_argument(
+        "--precision",
+        choices=get_args(PrecisionMode),
+        default="auto",
+        help="Numeric precision (auto uses fp32 on CPU and fp16/bf16 on CUDA).",
+    )
     parser.add_argument("--steps", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--max-lr", type=float, default=1e-3)
     parser.add_argument("--min-lr", type=float, default=1e-4)
     parser.add_argument("--warmup-steps", type=int, default=4)
     parser.add_argument("--eval-interval", type=int, default=10)
+    parser.add_argument(
+        "--checkpoint-interval",
+        type=int,
+        default=None,
+        help="Optional step interval for periodic mid-run checkpointing.",
+    )
     parser.add_argument("--checkpoint", default=None, help="Optional output checkpoint path.")
     parser.add_argument("--resume-from", default=None, help="Optional checkpoint path to resume.")
+    parser.add_argument(
+        "--metrics-out",
+        default=None,
+        help="Optional JSON path to save train/validation loss and perplexity curves.",
+    )
     parser.add_argument("--prompt", default="", help="Optional Devanagari starting prompt.")
     parser.add_argument("--max-new-tokens", type=int, default=40)
     parser.add_argument("--temperature", type=float, default=0.8)
@@ -440,6 +675,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
 
+    runtime = resolve_runtime_precision(args.device, args.precision)
     bhajans = load_bhajans(args.corpus)
     val_ratio = 0.34 if len(bhajans) < 10 else 0.1
     split = split_corpus(bhajans, val_ratio=val_ratio, seed=args.seed)
@@ -447,7 +683,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     loaded_ckpt: LoadedCheckpoint | None = None
     if args.resume_from is not None:
-        loaded_ckpt = load_checkpoint(args.resume_from)
+        loaded_ckpt = load_checkpoint(args.resume_from, device=runtime.device)
         tokenizer: Tokenizer = loaded_ckpt.tokenizer
         model_cfg = loaded_ckpt.config
         model = loaded_ckpt.model
@@ -485,7 +721,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         min_lr=args.min_lr,
         warmup_steps=args.warmup_steps,
         eval_interval=args.eval_interval,
+        checkpoint_interval=args.checkpoint_interval,
         seed=args.seed,
+        device=str(runtime.device),
+        precision=runtime.precision,
     )
     result = pretrain(
         model,
@@ -495,11 +734,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         tokenizer=tokenizer,
         checkpoint_path=args.checkpoint,
         resume_from=loaded_ckpt,
+        metrics_path=args.metrics_out,
+        log_progress=True,
     )
 
     summary = (
-        f"preset={model_cfg.preset} | params={model.num_parameters():,} | "
-        f"step={result.step} | train_loss={result.train_losses[-1]:.3f}"
+        f"preset={model_cfg.preset} | device={result.device} | precision={result.precision} | "
+        f"params={model.num_parameters():,} | step={result.step} | "
+        f"train_loss={result.train_losses[-1]:.3f}"
     )
     if result.eval_history:
         last_eval = result.eval_history[-1]

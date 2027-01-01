@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Lesson 07: GPU Mixed Precision &amp; Reading Loss Curves</title>
+  <link rel="stylesheet" href="../assets/tufte.css" />
+  <style>
+    .curve-svg { width: 100%; max-width: 620px; height: auto; display: block; margin: 0.6rem 0; background: #faf7ef; border: 1px solid #ddd6c5; border-radius: 4px; }
+    .bit-bar { display: inline-flex; font-family: monospace; font-size: 0.78rem; border-radius: 3px; overflow: hidden; border: 1px solid #bbb3a0; }
+    .bit-s { background: #d6c8e0; padding: 2px 5px; }
+    .bit-e { background: #c5dff0; padding: 2px 8px; }
+    .bit-m { background: #d7e8cc; padding: 2px 10px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header class="lesson-header">
+      <div class="kicker">Bhajan-GPT · Lesson 07 (Issue #8)</div>
+      <h1>GPU Mixed Precision, Ephemeral Checkpoints &amp; Loss Curves</h1>
+      <p class="subtitle">How our <strong>Pretraining</strong> loop runs fast on a Colab T4 GPU with <code>fp16</code> + <code>GradScaler</code>, survives Spot-style disconnects via Google Drive checkpoints, and tells you whether your <strong>Base Model</strong> is learning or memorizing.</p>
+      <div class="meta-bar">
+        <span>~5 min read + interactive curve diagnosis + recall check</span>
+        <span>Prev: <a href="./0006-pretraining-loop-and-decoding-knobs.html">Lesson 06</a></span>
+        <span>Reference: <a href="../reference/gpu-pretraining-cheatsheet.html">GPU Pretraining Cheat Sheet</a></span>
+      </div>
+    </header>
+
+    <section>
+      <h2>1. Why Mixed Precision? (<code>fp32</code> vs <code>fp16</code> vs <code>bf16</code>)</h2>
+      <p>
+        Standard <code>fp32</code> stores every number in 32 bits. NVIDIA Tensor Cores multiply 16-bit matrices roughly 2–4× faster using half the VRAM — but <strong>how the 16 bits are split</strong> changes everything (<a href="https://arxiv.org/abs/1710.03740">Micikevicius et al., ICLR 2018</a>):
+      </p>
+      <table>
+        <thead>
+          <tr><th>Format</th><th>Bit layout (Sign · Exp · Mantissa)</th><th>Needs <code>GradScaler</code>?</th><th>Where Bhajan-GPT uses it</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>fp32</code></td>
+            <td><span class="bit-bar"><span class="bit-s">1</span><span class="bit-e">8 exp</span><span class="bit-m">23 mantissa</span></span></td>
+            <td>No</td>
+            <td>Local Intel i5 CPU (automatic) + master weights</td>
+          </tr>
+          <tr>
+            <td><code>fp16</code></td>
+            <td><span class="bit-bar"><span class="bit-s">1</span><span class="bit-e">5 exp</span><span class="bit-m">10 mant</span></span></td>
+            <td><strong>Yes</strong> (narrow range underflows tiny grads)</td>
+            <td><strong>Colab T4 GPU</strong> (<code>--precision auto</code>)</td>
+          </tr>
+          <tr>
+            <td><code>bf16</code></td>
+            <td><span class="bit-bar"><span class="bit-s">1</span><span class="bit-e">8 exp</span><span class="bit-m">7 mant</span></span></td>
+            <td>No (same exponent range as <code>fp32</code>)</td>
+            <td>Ampere+ GPUs (L4 / A100 via <code>--precision auto</code>)</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="callout">
+        <div class="callout-title">How <code>GradScaler</code> + <code>clip_grad_norm_</code> Work Together</div>
+        In <code>fp16</code>, small gradients round down to <code>0.0</code>. PyTorch's <a href="https://pytorch.org/docs/stable/notes/amp_examples.html"><code>torch.amp.GradScaler</code></a> temporarily multiplies the loss by a large factor (like <code>65,536</code>) before <code>.backward()</code> so gradients stay non-zero, then calls <code>scaler.unscale_(optimizer)</code> to divide them back <strong>before</strong> <code>clip_grad_norm_</code> clips at <code>1.0</code>. If any <code>inf</code>/<code>NaN</code> appears, <code>scaler.step</code> safely skips that step and halves the scale factor.
+      </div>
+    </section>
+
+    <section>
+      <h2>2. Ephemeral Cloud GPUs = Spot Instances</h2>
+      <p>
+        Think of Google Colab T4 like a preemptible Kubernetes node: local <code>/content</code> storage disappears when the session times out. Our thin runner notebook (<code>notebooks/colab_t4_pretraining.ipynb</code>) follows four cloud-ops rules:
+      </p>
+      <div class="flow-strip">
+        <div class="flow-box">
+          <div class="step-num">Rule 1</div>
+          <div class="step-title">Mount Persistent Volume</div>
+          <p>Store <code>bhajans.jsonl</code>, checkpoints, and metrics JSON on Google Drive, never local <code>/content</code>.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Rule 2</div>
+          <div class="step-title">Keep Colab's CUDA Torch</div>
+          <p>Install our repo with <code>pip install --no-deps /content/bhajan-gpt</code> so local CPU-only PyTorch never overwrites GPU PyTorch.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Rule 3</div>
+          <div class="step-title">Periodic Atomic Saves</div>
+          <p>Use <code>--checkpoint-interval 250</code> so atomic <code>.tmp → os.replace</code> saves survive mid-run disconnects.</p>
+        </div>
+        <div class="flow-box">
+          <div class="step-num">Rule 4</div>
+          <div class="step-title">Zero Duplicated Code</div>
+          <p>The notebook only calls <code>python -m bhajan_gpt.pretraining</code>, <code>load_checkpoint</code>, and <code>generate_text</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <h2>3. Interactive: Reading Train vs. Validation Loss Curves</h2>
+      <p>
+        Click each regime below to compare training loss (blue) against validation loss on held-out whole <strong>Bhajans</strong> (rust red) and see the right next engineering move:
+      </p>
+      <div class="widget" id="curve-widget">
+        <div class="widget-controls">
+          <button class="btn active" data-mode="healthy">Healthy Fit</button>
+          <button class="btn" data-mode="underfit">Underfitting</button>
+          <button class="btn" data-mode="overfit">Overfitting</button>
+        </div>
+        <svg class="curve-svg" viewBox="0 0 600 190" role="img" aria-label="Train versus validation loss curve diagram">
+          <line x1="55" y1="20" x2="55" y2="155" stroke="#7a7262" stroke-width="1.2" />
+          <line x1="55" y1="155" x2="570" y2="155" stroke="#7a7262" stroke-width="1.2" />
+          <path id="train-path" d="" fill="none" stroke="#2c5e7a" stroke-width="3" />
+          <path id="val-path" d="" fill="none" stroke="#b4432c" stroke-width="3" stroke-dasharray="6 4" />
+          <text x="12" y="34" font-size="11" fill="#3a352b">High</text>
+          <text x="15" y="152" font-size="11" fill="#3a352b">Low</text>
+          <text x="285" y="178" font-size="11" fill="#3a352b">Pretraining Steps →</text>
+          <rect x="430" y="18" width="12" height="4" fill="#2c5e7a" />
+          <text x="448" y="24" font-size="11" fill="#2c5e7a">Train loss</text>
+          <rect x="430" y="34" width="12" height="4" fill="#b4432c" />
+          <text x="448" y="40" font-size="11" fill="#b4432c">Validation loss</text>
+        </svg>
+        <p id="curve-caption" style="font-size:0.9rem;color:#3d382e;"></p>
+      </div>
+    </section>
+
+    <section data-quiz="lesson-07">
+      <h2>4. Recall Check (Build Storage Strength)</h2>
+      <p>Answer from memory before clicking — immediate feedback appears under each question.</p>
+
+      <div class="quiz-q" data-answer="1" data-explanation="fp16 has only 5 exponent bits, so small gradient magnitudes underflow to 0 without loss scaling. bf16 keeps 8 exponent bits (same dynamic range as fp32), so it does not need GradScaler.">
+        <p class="quiz-prompt">1. Why does <code>fp16</code> mixed precision on a Colab T4 GPU require <code>GradScaler</code>, whereas <code>bf16</code> on newer GPUs does not?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">The fp16 format allocates wider exponent bits than standard fp32 does.</button>
+          <button class="quiz-opt">The fp16 narrow exponent range lets tiny gradients underflow to zeroes.</button>
+          <button class="quiz-opt">The bf16 format disables backpropagation gradients during model passes.</button>
+          <button class="quiz-opt">The GradScaler replaces AdamW weight decay during every forward update.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="3" data-explanation="Because scaler.scale(loss).backward() multiplies gradients by the scale factor, you must call scaler.unscale_(optimizer) before clip_grad_norm_ so clipping applies to true gradient magnitudes.">
+        <p class="quiz-prompt">2. When combining <code>GradScaler</code> with <code>clip_grad_norm_</code>, what must happen immediately before clipping gradients?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">Call optimizer step first before measuring any gradient norms.</button>
+          <button class="quiz-opt">Reset cosine schedule learning rates back toward initial warmup.</button>
+          <button class="quiz-opt">Transfer every model parameter tensor back onto CPU memory.</button>
+          <button class="quiz-opt">Unscale gradients via scaler unscale before computing clip norms.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <div class="quiz-q" data-answer="0" data-explanation="When training loss keeps falling while validation loss rises on held-out Bhajans, the Base Model is memorizing training examples rather than generalizing. Stop early, add dropout/weight decay, or fetch more Bhajans.">
+        <p class="quiz-prompt">3. During <code>bhajan-gpu</code> <strong>Pretraining</strong>, training loss keeps dropping from <code>2.5</code> to <code>0.6</code> while validation loss rises from <code>2.8</code> to <code>3.6</code>. What is happening?</p>
+        <div class="quiz-options">
+          <button class="quiz-opt">The Base Model is overfitting training Bhajans instead of generalizing.</button>
+          <button class="quiz-opt">The Base Model is underfitting because model capacity stayed small.</button>
+          <button class="quiz-opt">The validation Dataset Split leaked right into active Pretraining steps.</button>
+          <button class="quiz-opt">The fp16 GradScaler overflowed and skipped every recent weight update.</button>
+        </div>
+        <div class="quiz-feedback"></div>
+      </div>
+
+      <p class="quiz-score"></p>
+    </section>
+
+    <section>
+      <h2>5. Primary Source &amp; Next Step</h2>
+      <p>
+        <strong>Recommended primary read:</strong> <a href="https://pytorch.org/docs/stable/notes/amp_examples.html">PyTorch Automatic Mixed Precision Examples</a> and <a href="https://arxiv.org/abs/1710.03740">Micikevicius et al. (ICLR 2018), <em>Mixed Precision Training</em></a> — concise explanations of FP32 master weights, dynamic loss scaling, and unscaling before gradient clipping.
+      </p>
+      <p>
+        <strong>Keep handy:</strong> <a href="../reference/gpu-pretraining-cheatsheet.html">GPU Pretraining Cheat Sheet</a> · <a href="../RESOURCES.md">All verified primary sources</a>.
+      </p>
+      <div class="callout">
+        <div class="callout-title">Questions about Colab T4 or your loss plot?</div>
+        Paste your train/val loss summary or ask your teacher agent anytime — or run <code>/wait-what</code> on any term (<code>fp16</code>, <code>bf16</code>, <code>GradScaler</code>, or overfitting).
+      </div>
+    </section>
+  </main>
+
+  <script src="../assets/quiz.js"></script>
+  <script>
+    (function () {
+      const states = {
+        healthy: {
+          train: "M 65 38 C 160 68, 300 108, 555 130",
+          val: "M 65 42 C 160 74, 300 112, 555 136",
+          caption: "Healthy fit: both train and validation loss decline smoothly together with a small, stable gap. Keep pretraining until validation loss plateaus."
+        },
+        underfit: {
+          train: "M 65 38 C 180 50, 340 60, 555 68",
+          val: "M 65 42 C 180 54, 340 64, 555 72",
+          caption: "Underfitting: both curves stay high and flat. Pretrain longer, raise max_lr carefully, or move from tiny-cpu (110K params) up to bhajan-gpu (4.5M params)."
+        },
+        overfit: {
+          train: "M 65 38 C 170 74, 310 118, 555 144",
+          val: "M 65 42 C 170 84, 290 98, 555 62",
+          caption: "Overfitting: train loss keeps diving while validation loss bends upward (memorizing training Bhajans). Use an earlier checkpoint, add dropout, or expand your Bhajan Corpus."
+        }
+      };
+
+      const trainPath = document.getElementById("train-path");
+      const valPath = document.getElementById("val-path");
+      const captionEl = document.getElementById("curve-caption");
+      const buttons = document.querySelectorAll("#curve-widget .btn");
+
+      function select(mode) {
+        const s = states[mode];
+        trainPath.setAttribute("d", s.train);
+        valPath.setAttribute("d", s.val);
+        captionEl.textContent = s.caption;
+        buttons.forEach(function (b) {
+          b.classList.toggle("active", b.dataset.mode === mode);
+        });
+      }
+
+      buttons.forEach(function (btn) {
+        btn.addEventListener("click", function () { select(btn.dataset.mode); });
+      });
+      select("healthy");
+    })();
+  </script>
+</body>
+</html>
